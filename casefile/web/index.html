@@ -195,7 +195,7 @@ footer p { margin: 0 0 6px; max-width: 80ch; }
     </div>
     <div>
       <h2>The fix is one line</h2>
-      <p class="sub">A rule like <code>Disallow: /api/</code> is written to keep search engines out of an API. It also keeps out the health checks that tell agents the tool works. In robots.txt the longest matching rule wins, so one extra line opens the tool and nothing else.</p>
+      <p class="sub">A rule like <code>Disallow: /api/</code> is usually there to keep crawlers out of an API. It also keeps out the health checks that tell agents the tool works. Every rule we met is written for all crawlers, and none names a health check. If the owner wants the tool seen as working, one extra line opens it and nothing else, because in robots.txt the longest matching rule wins.</p>
       <div class="fix">User-agent: *
 Disallow: /api/
 <b>Allow: /api/mcp</b></div>

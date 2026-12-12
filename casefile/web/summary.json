@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-12T04:53:33Z",
+ "generated_at": "2026-12-12T12:45:26Z",
  "checked_from": "2026-12-12T00:30:29Z",
  "checked_to": "2026-12-12T04:52:45Z",
  "index": {
@@ -931,7 +931,7 @@
  },
  "findings": {
   "eval": {
-   "ran_at": "2026-12-12T00:57:15Z",
+   "ran_at": "2026-12-12T12:23:52Z",
    "lab": null,
    "faults": {
     "total": 22,
@@ -965,6 +965,21 @@
    }
   },
   "second_look": {
+   "first_run_broken": 4763,
+   "looked": 4763,
+   "still_broken": 4748,
+   "same_group": 4697,
+   "same_code": 4689,
+   "now_answers": 7,
+   "now_closed": 7,
+   "now_not_checked": 1,
+   "hours_between": {
+    "shortest": 7.7,
+    "middle": 11.7,
+    "longest": 12.2
+   }
+  },
+  "second_look_early": {
    "looked": 1021,
    "still_broken": 1001,
    "same_group": 977,
@@ -1008,8 +1023,8 @@
     "936 checked. Casefile called 5 down. Looking again: 1 really is gone, 1 lists a placeholder as its address, 3 were brief blips. A retry was added because of those 3."
    ],
    [
-    "A second look, four hours later",
-    "1,001 of 1,021 silent or erroring servers were still broken."
+    "A second look, 8 to 12 hours later",
+    "4,748 of 4,763 broken tools were still broken, 4,689 of them for the same exact cause. 7 answered and 7 had closed themselves to checks."
    ],
    [
     "Against the index's own last check",

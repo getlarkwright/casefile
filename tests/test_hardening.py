@@ -464,3 +464,16 @@ def test_lab_slow_answers_cannot_pile_up(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=lab.app), base_url="http://lab.test") as c:
             return await c.post("/slow/mcp", json={})
     assert asyncio.run(go()).status_code == 503
+
+
+def test_a_bulk_run_can_leave_name_servers_alone(monkeypatch, tmp_path):
+    import sys
+    from casefile import census
+    (tmp_path / "in.jsonl").write_text("", encoding="utf-8")
+    monkeypatch.setattr(checks, "ASK_NAME_SERVERS", True)
+    monkeypatch.setattr(sys, "argv", ["census", "--in", str(tmp_path / "in.jsonl"), "--out", str(tmp_path / "out.jsonl")])
+    census.main()
+    assert checks.ASK_NAME_SERVERS is True                      # unchanged unless asked
+    monkeypatch.setattr(sys, "argv", sys.argv + ["--no-name-servers"])
+    census.main()
+    assert checks.ASK_NAME_SERVERS is False

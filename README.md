@@ -18,8 +18,13 @@ unavailable. The result surprised me.
 | **4,763** | 31 in 100 | Really broken. Casefile names the cause and the owner for each one. |
 | **584** | 4 in 100 | Answer an MCP hello right now. |
 
-- The rule that closes most of them was written for search engines: `Disallow: /` (3,454 tools),
-  `Disallow: /api/` (3,161), `Disallow: /mcp` (2,256). The fix is one line, `Allow: /api/mcp`.
+- Every one of the rules that closes them is written for all crawlers (`User-agent: *`). None is
+  aimed at a health check: `Disallow: /` (3,454 tools), `Disallow: /api/` (3,161), `Disallow: /mcp`
+  (2,256). If the owner wants the tool seen as working, the fix is one line, `Allow: /api/mcp`. Some
+  owners may have closed it on purpose. Either way the tool is not down.
+- They are not 10,214 separate decisions. One domain accounts for 1,812 of them (one subdomain per
+  tool, the same rule on each), and the eight biggest domains for 2,978. The rest sit on about
+  6,500 domains.
 - This includes tools you know. The official Linear and Sentry MCP servers are both listed as
   unavailable, and both are fine.
 - Of the really broken ones, 47 in 100 can only be fixed by the author (the listing points at an app
@@ -38,6 +43,21 @@ Video: _link added at submission_
 | **Wellknown** | The whole census is built on the index: the paged list API gave the 15,814 unavailable MCP addresses. `diagnose_listing` reads one listing and Wellknown's own last checks and says whether they agree with a fresh diagnosis. `find_working_replacement` asks Wellknown's search for live tools, then says hello to each one before recommending it. Wellknown's own check records are also my independent answer sheet (see the evaluation). |
 | **BoxLite** | The page, the JSON API, the MCP endpoint and the fault lab (20 tool addresses that are broken on purpose) run in one BoxLite cloud box behind its public address. |
 | **Sandcovery** | Not used, on purpose. Its terms do not allow probing other people's systems from its runtimes, and probing is what Casefile does. I would rather skip a prize than bend that. |
+
+### What "unavailable" means in the index, and the terms
+
+Wellknown's [status page](https://wellknown.network/docs/status) defines unavailable as two or more
+failed checks in a row with no success in the last 7 days. Its own checker obeys robots.txt, and a
+check it is not allowed to make counts as a failed one. So the label is right by the index's own
+rule, and Wellknown offers robots.txt as the way for a publisher to opt out. The trouble is what an
+agent reads into the word: "unavailable" sounds like "down", and for two out of three it is not. A
+separate label such as "closed to checks" would be true in both cases.
+
+The index data is used under Wellknown's [terms](https://wellknown.network/terms): they allow
+querying, caching and re-serving it with credit to Wellknown, and mirroring the list inside the
+published limit of 30 requests a minute. The mirror made at most 26 a minute, the live lookups are
+capped at 20, and only the fields the census needs were kept. Listings and status labels are Wellknown's;
+the diagnosis is Casefile's.
 
 ## Try it (for judges)
 
@@ -61,7 +81,7 @@ Run it yourself:
 ```
 uv sync
 uv run python -m casefile.server        # http://127.0.0.1:8080
-uv run pytest                           # 166 offline tests
+uv run pytest                           # 167 offline tests
 uv run python -m evals.run              # the replayable evaluation (needs internet)
 ```
 
@@ -96,7 +116,7 @@ Everything here can be re-run. The misses are named.
 | **Healthy controls.** 16 well-known tools that work (GitHub, Notion, Stripe, Hugging Face and others). | **0 false alarms.** |
 | **Baseline: a plain health check** on the same 22 faults (one request, 2xx means up). | Right about up or down in 21, right kind of cause in 18, and it names no owner and no fix. It called a broken-DNSSEC domain healthy. |
 | **Control from the index.** 936 tools Wellknown lists as live. | Casefile called 5 down (0.5%). Looking again: 1 really is gone, 1 lists a placeholder as its address, 3 were brief blips. I added one retry because of those 3. |
-| **Second look.** Every silent or erroring server, checked again four hours later. | **1,001 of 1,021** still broken. |
+| **Second look.** Every one of the 4,763 broken tools, checked again 8 to 12 hours later, so that one bad minute is not counted as a failure. | **4,748 of 4,763** still broken, 4,689 for the same exact cause. 7 answered, 7 had closed themselves to checks, 1 could not be checked. |
 | **Against the index's own records**, on random samples. | Closed by robots.txt: Wellknown's own last check says the same in **150 of 150**. Broken: the same kind of failure in 110 of 131, seen days apart. |
 
 One command replays the first four rows: `uv run python -m evals.run`.
@@ -145,7 +165,12 @@ tool is listed as unavailable; a registry that wants a cause and an owner next t
 - In the census, 64 checks (0.4%) followed a redirect to a different host and said hello there without
   first reading that host's robots.txt. The review below caught it. It is fixed, and I did not re-run
   those 64, so their results stand as first recorded.
-- The totals are one run (Dec 11, 2026, 7:30 PM to midnight Eastern). Tools come back and tools die.
+- The totals are one run (Dec 11, 2026, 7:30 PM to midnight Eastern), all from one network. Every
+  broken tool was looked at a second time 8 to 12 hours later, from the same place. Tools come back
+  and tools die.
+- A name is called missing only on the word of three public resolvers (Cloudflare, Google, Quad9).
+  They gave the same answer for 1,112 of the 1,113 DNS failures. No verdict rests on a domain's own
+  name servers, and the second look did not ask them at all.
 - 253 addresses were not checked (odd ports, or more than 25 tools on one host).
 - 416 broken tools sit on names an outsider could register or claim, and so receive the calls agents
   still send. That is a real risk, so those are counted here and never listed. The raw run data is

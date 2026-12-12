@@ -26,7 +26,12 @@ F["live_control"] = {"sampled": len(live), "checked": len(checked), "not_down": 
                      "on_second_look": {"really_gone": 1, "placeholder_address": 1, "brief_blip": 3}}
 
 # 3. second look, hours later
-F["second_look"] = json.loads((D / "census/second_look.json").read_text(encoding="utf-8"))
+# Every tool the first run called broken, looked at again 8 to 12 hours later (scripts/second_look.py).
+# An earlier, smaller look (1,021 silent or erroring servers, four hours later) is kept for the record.
+_sl = json.loads((D / "census/second_look_all.json").read_text(encoding="utf-8"))
+F["second_look"] = {k: _sl[k] for k in ("first_run_broken", "looked", "still_broken", "same_group", "same_code",
+                                        "now_answers", "now_closed", "now_not_checked", "hours_between")}
+F["second_look_early"] = json.loads((D / "census/second_look.json").read_text(encoding="utf-8"))
 
 # 4. the index's own last check, on a random sample
 def theirs(obs):
@@ -83,7 +88,7 @@ s["evaluation"] = {
         ["Healthy controls", f"{e['controls']['false_alarms']} false alarms in {e['controls']['total']} well-known tools."],
         ["A plain health check, same faults", f"Right about up or down in {e['baseline']['up_or_down_right']} of {e['baseline']['total']}, right kind of cause in {e['baseline']['cause_family_right']}. It names no owner and no fix."],
         ["Tools the index lists as live", f"{n(lc['checked'])} checked. Casefile called {lc['called_down']} down. Looking again: 1 really is gone, 1 lists a placeholder as its address, 3 were brief blips. A retry was added because of those 3."],
-        ["A second look, four hours later", f"{n(sl['still_broken'])} of {n(sl['looked'])} silent or erroring servers were still broken."],
+        ["A second look, 8 to 12 hours later", f"{n(sl['still_broken'])} of {n(sl['looked'])} broken tools were still broken, {n(sl['same_code'])} of them for the same exact cause. {sl['now_answers']} answered and {sl['now_closed']} had closed themselves to checks."],
         ["Against the index's own last check", f"{ia['closed_index_also_says_robots']} of {ia['closed_sampled']} closed tools: the index's own record also says robots.txt. {ia['broken_same_kind_of_failure']} of {ia['broken_sampled']} broken tools: the same kind of failure, seen days apart."],
         ["Closed, not broken", f"An early run read robots.txt the wrong way and contacted {cm['count']} closed tools by mistake. {cm['answered']} of them answered. We stopped, fixed the reader, and started over."],
     ],

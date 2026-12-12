@@ -17,6 +17,7 @@ import random
 import time
 from urllib.parse import urlsplit
 
+from . import checks
 from .guard import TargetError
 from .triage import investigate
 
@@ -150,7 +151,12 @@ def main() -> None:
     ap.add_argument("--per-host-cap", type=int, default=25)
     ap.add_argument("--host-gap", type=float, default=0.3)
     ap.add_argument("--report-every", type=int, default=250)
-    asyncio.run(run(ap.parse_args()))
+    ap.add_argument("--no-name-servers", action="store_true",
+                    help="ask only the three public resolvers, never a domain's own name servers (many domains share them)")
+    args = ap.parse_args()
+    if args.no_name_servers:
+        checks.ASK_NAME_SERVERS = False
+    asyncio.run(run(args))
 
 
 if __name__ == "__main__":
