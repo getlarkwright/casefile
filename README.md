@@ -82,7 +82,7 @@ Run it yourself:
 ```
 uv sync
 uv run python -m casefile.server        # http://127.0.0.1:8080
-uv run pytest                           # 181 offline tests
+uv run pytest                           # 198 offline tests
 uv run python -m evals.run              # the replayable evaluation (needs internet)
 ```
 
@@ -236,13 +236,21 @@ see below), and it found four more things, fixed and tested the same way:
 - A redirect into Casefile's own address was reported as "closed by robots.txt". It now says what it
   is: a redirect that goes nowhere.
 
+A fourth, short pass confirmed those four. It found one older mistake: a redirect such as
+`Location: login.do` was read as a host called "login.do" instead of a page on the same server, so a
+hello could go to a stranger, and `Location: mcp/` was called a dead redirect. Redirects are now read
+the way a browser reads them, relative to the address that sent them. I ran the 114 census results
+that involved a redirect again with the fix: none of them changed.
+
 Still open, on purpose:
 
 - The limits are per caller address. Behind a proxy that hides addresses every visitor is one caller,
   so the deployment has to say what its proxy sends (`CASEFILE_TRUST_PROXY`, `CASEFILE_CALLER_RUNNING`,
   `CASEFILE_CALLER_CHECKS`). Many addresses together can still fill the queue; the page then says "busy".
-- The server should sit behind a proxy that closes idle connections. On its own it does not: about a
-  thousand idle connections from one place still make it answer "busy" to everyone.
+- The server should sit behind a proxy that limits and closes idle connections. On its own it does
+  not: about a thousand idle connections from one place still make it answer "busy" to everyone, and
+  where the system allows a process only 1,024 open files they can use those up. Checks then stop and
+  say so; they do not guess.
 - The page's styles are inline, so only its script is locked down by hash.
 - When an address answers a hello with a 301 or 302, the hello is sent again to the new address,
   after that address's robots.txt allows it. Casefile wants to know if the new place answers.

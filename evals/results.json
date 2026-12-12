@@ -1,6 +1,6 @@
 {
- "ran_at": "2026-12-12T13:02:41Z",
- "seconds": 35.5,
+ "ran_at": "2026-12-12T13:26:13Z",
+ "seconds": 35.9,
  "lab": null,
  "faults": {
   "total": 22,
@@ -34,7 +34,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The HTTPS certificate has expired. The HTTPS certificate has EXPIRED, so browsers block the site.",
    "who": "The tool's operator.",
-   "took_ms": 5931,
+   "took_ms": 5859,
    "baseline_saw": "TLS error",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -52,7 +52,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The HTTPS certificate is for a different name. The HTTPS certificate is for a different name, not wrong.host.badssl.com, so browsers block the site.",
    "who": "The tool's operator or its hosting platform.",
-   "took_ms": 7193,
+   "took_ms": 6924,
    "baseline_saw": "TLS error",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -70,7 +70,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The HTTPS certificate is not trusted. The HTTPS certificate is self-signed, so browsers don't trust it.",
    "who": "The tool's operator.",
-   "took_ms": 2784,
+   "took_ms": 1805,
    "baseline_saw": "TLS error",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -88,7 +88,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The HTTPS certificate is not trusted. The HTTPS certificate is self-signed, so browsers don't trust it.",
    "who": "The tool's operator.",
-   "took_ms": 5261,
+   "took_ms": 3965,
    "baseline_saw": "TLS error",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -106,8 +106,8 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: DNSSEC is broken, so validating resolvers refuse the answer. DNSSEC is broken: validating resolvers refuse the answer, but it resolves fine with checking off.",
    "who": "The domain's DNS host together with the registrar.",
-   "took_ms": 867,
-   "baseline_saw": "connect timeout",
+   "took_ms": 1102,
+   "baseline_saw": "connection failed",
    "baseline_state_right": true,
    "baseline_family_right": false
   },
@@ -124,7 +124,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: DNSSEC is broken, so validating resolvers refuse the answer. DNSSEC is broken: validating resolvers refuse the answer, but it resolves fine with checking off.",
    "who": "The domain's DNS host together with the registrar.",
-   "took_ms": 5021,
+   "took_ms": 6147,
    "baseline_saw": "HTTP 200",
    "baseline_state_right": false,
    "baseline_family_right": false
@@ -142,7 +142,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The name points at a private address nobody outside can reach. localtest.me points only to private or reserved addresses (127.0.0.1, ::1), which nobody on the intern",
    "who": "The domain's owner (DNS records).",
-   "took_ms": 661,
+   "took_ms": 670,
    "baseline_saw": "connection failed",
    "baseline_state_right": true,
    "baseline_family_right": false
@@ -160,7 +160,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The domain exists, but this host name was removed from DNS. no-such-host-casefile-eval.iana.org does not exist in DNS (NXDOMAIN from all three resolvers).",
    "who": "The domain's owner (whoever manages its DNS records).",
-   "took_ms": 950,
+   "took_ms": 964,
    "baseline_saw": "name does not resolve",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -179,7 +179,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: DNS has no address for this name. no-such-host-casefile-eval.example.com exists but has no A or AAAA records, so browsers have no address to connect to.",
    "who": "The domain's owner (DNS records).",
-   "took_ms": 292,
+   "took_ms": 415,
    "baseline_saw": "connection failed",
    "baseline_state_right": true,
    "baseline_family_right": false
@@ -197,7 +197,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The domain is not registered any more. casefile-eval-not-registered-7q3x9.com is not registered: the registry has no record of it and the parent zone has no such dom",
    "who": "Nobody can fix it at this address. The name is free for anyone to register.",
-   "took_ms": 208,
+   "took_ms": 442,
    "baseline_saw": "name does not resolve",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -215,7 +215,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: Nothing answers at the IP address. The server at 3.219.212.117 doesn't answer (packets are dropped or the server is off) on port 443.",
    "who": "The server's operator or hosting provider.",
-   "took_ms": 22360,
+   "took_ms": 22476,
    "baseline_saw": "connect timeout",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -233,7 +233,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: It was a temporary tunnel, and the tunnel has closed (Cloudflare quick tunnel). casefile-eval-closed-tunnel.trycloudflare.com does not exist in DNS (NXDOMAIN from al",
    "who": "The tool's author.",
-   "took_ms": 89,
+   "took_ms": 399,
    "baseline_saw": "name does not resolve",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -251,7 +251,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: It was a temporary tunnel, and the tunnel has closed (ngrok). HTTP 404: the ngrok tunnel is offline (it ran from someone's own computer).",
    "who": "The tool's author.",
-   "took_ms": 390,
+   "took_ms": 451,
    "baseline_saw": "HTTP 404",
    "baseline_state_right": true,
    "baseline_family_right": false
@@ -269,7 +269,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (Vercel). HTTP 404: Vercel reports 'DEPLOYMENT_NOT_FOUND': no deployment serves this address any more.",
    "who": "The tool's author, on the hosting platform.",
-   "took_ms": 340,
+   "took_ms": 253,
    "baseline_saw": "HTTP 404",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -287,7 +287,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (Heroku). HTTP 404: Heroku has no app with this name.",
    "who": "The tool's author, on the hosting platform.",
-   "took_ms": 695,
+   "took_ms": 288,
    "baseline_saw": "HTTP 404",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -305,7 +305,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (Render). HTTP 404: Render has no service behind this address.",
    "who": "The tool's author, on the hosting platform.",
-   "took_ms": 629,
+   "took_ms": 731,
    "baseline_saw": "HTTP 404",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -323,7 +323,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (Railway). HTTP 404: Railway has no running app behind this address.",
    "who": "The tool's author, on the hosting platform.",
-   "took_ms": 311,
+   "took_ms": 538,
    "baseline_saw": "HTTP 404",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -341,7 +341,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (GitHub Pages). HTTP 404: GitHub Pages has no site at this address.",
    "who": "The tool's author, on the hosting platform.",
-   "took_ms": 511,
+   "took_ms": 618,
    "baseline_saw": "HTTP 405",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -359,7 +359,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (Netlify). HTTP 404: Netlify has no site at this address.",
    "who": "The tool's author, on the hosting platform.",
-   "took_ms": 292,
+   "took_ms": 357,
    "baseline_saw": "HTTP 404",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -377,7 +377,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The app's name on the hosting platform no longer exists (Fly.io). casefile-eval-no-such-app.fly.dev does not exist in DNS (NXDOMAIN from all three resolvers).",
    "who": "The tool's author, on the hosting platform.",
-   "took_ms": 198,
+   "took_ms": 400,
    "baseline_saw": "name does not resolve",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -395,7 +395,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: The app's name on the hosting platform no longer exists (Cloudflare Workers). casefile-eval-no-such.casefile-eval.workers.dev does not exist in DNS (NXDOMAIN from al",
    "who": "The tool's author, on the hosting platform.",
-   "took_ms": 133,
+   "took_ms": 516,
    "baseline_saw": "name does not resolve",
    "baseline_state_right": true,
    "baseline_family_right": true
@@ -413,7 +413,7 @@
    "state_right": true,
    "summary": "This tool endpoint is DOWN. Cause: Something else answers here, not an MCP tool. The server does not take an MCP hello at this address (HTTP 405), so no MCP tool lives here.",
    "who": "The tool's author.",
-   "took_ms": 580,
+   "took_ms": 576,
    "baseline_saw": "HTTP 405",
    "baseline_state_right": true,
    "baseline_family_right": true

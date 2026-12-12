@@ -18,6 +18,7 @@ import json
 import re
 import time
 from datetime import datetime, timezone
+from urllib.parse import urljoin
 
 from . import __version__, netio
 from .guard import Target, TargetError, is_public_ip, parse_target
@@ -592,10 +593,8 @@ async def check_http(target: Target, max_redirects: int = 5) -> dict:
         final = r
         if r.status in (301, 302, 303, 307, 308) and hop["location"]:
             loc = hop["location"]
-            if loc.startswith("/"):
-                loc = f"{cur.scheme}://{cur.host}{loc}"
             try:
-                cur = parse_target(loc)
+                cur = redirect_target(cur.url, loc)
             except TargetError as exc:
                 evidence.append(ev("redirect check", f"redirect to {loc[:120]} not followed: {exc}"))
                 break
@@ -1031,10 +1030,8 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
                      "server": r.headers.get("server", ""), "ttfb_ms": r.ttfb_ms})
         if code == "redirect":
             loc = r.headers.get("location", "")
-            if loc.startswith("/"):
-                loc = f"{cur.scheme}://{cur.host}{loc}"
             try:
-                nxt = parse_target(loc)
+                nxt = redirect_target(cur.url, loc)
             except TargetError as exc:
                 code, sentence = "redirect_dead", f"It redirects to an address we will not follow ({exc})."
                 break
@@ -1096,6 +1093,21 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
 ROBOT_TOKEN = "Casefile"
 
 
+def redirect_target(sent_from: str, location: str) -> Target:
+    """Where a redirect points, read the way a browser reads it: relative to the address that sent it.
+
+    "Location: login" on https://tool.example.com/mcp means https://tool.example.com/login. It does
+    not mean a host called "login". Reading it as a host would send a request to a stranger.
+    """
+    try:
+        joined = urljoin(sent_from, (location or "").strip())
+    except ValueError as exc:
+        raise TargetError("that is not a valid address") from exc
+    if not joined.lower().startswith(("http://", "https://")):
+        raise TargetError("only http and https targets are supported")
+    return parse_target(joined)
+
+
 SILENT = ("timeout", "closed", "network")      # no reply at all: worth one more try before we call it
 
 
@@ -1124,8 +1136,6 @@ async def _fetch_robots_once(target: Target, ip: str | None) -> "netio.HttpResul
         r = await netio.http_request_pinned(cur.host, addr, cur.scheme, path)
         loc = r.headers.get("location", "")
         if r.status in (301, 302, 303, 307, 308) and loc:
-            if loc.startswith("/"):
-                loc = f"{cur.scheme}://{cur.host}{loc}"
             # RFC 9309 says to follow redirects, also to other hosts. Another robots.txt, or a page on the
             # same host, is followed as it is. A page on some OTHER site is fetched only if that site's own
             # robots.txt lets a robot fetch it:
@@ -1133,7 +1143,7 @@ async def _fetch_robots_once(target: Target, ip: str | None) -> "netio.HttpResul
             #   it closes it     -> "barred": no robot can read rules there, so this host has published none
             #   we cannot tell   -> "unread": rules we cannot read mean we stay out (they may say "Disallow: /")
             try:
-                nxt = parse_target(loc)
+                nxt = redirect_target(urljoin(cur.url, path), loc)
             except TargetError:
                 r.unfollowed, r.unfollowed_why = netio.clean(loc, 200), "unread"
                 break

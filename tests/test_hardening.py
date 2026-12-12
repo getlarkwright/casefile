@@ -661,3 +661,87 @@ def test_https_only_refuses_plain_http_instead_of_calling_it_down(monkeypatch):
     assert guard.parse_target("https://tool.example.com/mcp").scheme == "https"
     assert guard.parse_target("tool.example.com/mcp").scheme == "https"
     assert guard.parse_target("http://tool.example.com:443/mcp").scheme == "https"  # port 443 is https whatever was typed
+
+
+# ---------------------------------------------------------------- a redirect is read relative to the address that sent it
+
+@pytest.mark.parametrize("sent_from, location, host, path", [
+    ("https://tool.example.com/mcp", "login.do", "tool.example.com", "/login.do"),         # not a host called login.do
+    ("https://tool.example.com/api/mcp", "mcp/", "tool.example.com", "/api/mcp/"),
+    ("https://tool.example.com/api/mcp", "../v2/mcp", "tool.example.com", "/v2/mcp"),
+    ("https://tool.example.com/mcp", "/new", "tool.example.com", "/new"),
+    ("https://tool.example.com/mcp?x=1", "?y=2", "tool.example.com", "/mcp?y=2"),
+    ("https://tool.example.com/mcp", "//other.example.net/x", "other.example.net", "/x"),
+    ("https://tool.example.com/mcp", "https://new.example.net/mcp", "new.example.net", "/mcp"),
+    ("https://tool.example.com/mcp", "  /spaced  ", "tool.example.com", "/spaced"),
+])
+def test_a_redirect_is_resolved_against_the_address_that_sent_it(sent_from, location, host, path):
+    t = checks.redirect_target(sent_from, location)
+    assert (t.host, t.path, t.scheme) == (host, path, "https")
+
+
+@pytest.mark.parametrize("location", ["javascript:alert(1)", "ftp://files.example.net/x", "mailto:a@example.net",
+                                      "http://127.0.0.1/x", "https://[bad", "//10.0.0.5/x"])
+def test_a_redirect_to_nowhere_we_would_go_is_refused(location):
+    with pytest.raises(TargetError):
+        checks.redirect_target("https://tool.example.com/mcp", location)
+
+
+def hello_through(monkeypatch, start, location):
+    """A tool whose first answer is a redirect with this Location. Everything else says hello back."""
+    from casefile import triage
+    calls = []
+
+    async def dns_fast(host):
+        return checks.result("dns", "ok", "resolves", [], "", {"addresses_v4": ["93.184.216.34"], "addresses_v6": [], "resolvers": {}})
+
+    async def resolve(host):
+        return ["93.184.216.34"], [], []
+
+    async def fake_request(host, ip, scheme, path, **kw):
+        method = kw.get("method", "GET")
+        calls.append(f"{method} {host}{path}")
+        if path == "/robots.txt":
+            return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=404, at="t")
+        if f"https://{host}{path}" == start:
+            return netio.HttpResult(url=start, ip=ip, status=307, headers={"location": location}, at="t")
+        return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=200, at="t", headers={"content-type": "application/json"},
+                                body_text='{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"n","version":"1"}}}')
+    monkeypatch.setattr(checks, "check_dns_fast", dns_fast)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    case = asyncio.run(triage.investigate(start, include_regions=False, mode="mcp", fast=True))
+    return calls, case
+
+
+def test_a_relative_redirect_never_sends_the_hello_to_a_stranger(monkeypatch):
+    # before the fix "login.do" was read as a host name and the hello went to https://login.do/
+    calls, case = hello_through(monkeypatch, "https://tool.example.com/mcp", "login.do")
+    assert all(c.split(" ", 1)[1].startswith("tool.example.com/") for c in calls), calls
+    assert "POST tool.example.com/login.do" in calls
+
+
+def test_a_relative_redirect_to_the_same_tool_is_not_called_dead(monkeypatch):
+    # before the fix "mcp/" could not be read as an address and the tool was called down (redirect_dead)
+    calls, case = hello_through(monkeypatch, "https://tool.example.com/api/mcp", "mcp/")
+    assert "POST tool.example.com/api/mcp/" in calls
+    assert case["cause"]["code"] != "redirect_dead" and case["verdict"] != "down"
+
+
+def test_robots_txt_with_a_relative_redirect_is_followed_on_the_same_host(monkeypatch):
+    calls = []
+
+    async def fake_request(host, ip, scheme, path, **kw):
+        calls.append(f"{host}{path}")
+        if path == "/robots.txt":
+            return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=302, headers={"location": "login"}, at="t")
+        return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=200, body_text="<html>Sign in</html>", at="t")
+
+    async def resolve(host):
+        return ["93.184.216.35"], [], []
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    target = guard.parse_target("https://tool.example.com/mcp")
+    r = asyncio.run(checks._fetch_robots_once(target, "93.184.216.34"))
+    assert calls == ["tool.example.com/robots.txt", "tool.example.com/login"]           # same host, no stranger
+    assert checks.judge_robots(target, r)["data"]["state"] == "allow"                   # a sign-in page holds no rules
