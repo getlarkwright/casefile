@@ -1,0 +1,554 @@
+{
+ "ran_at": "2026-12-12T00:57:15Z",
+ "seconds": 25.9,
+ "lab": null,
+ "faults": {
+  "total": 22,
+  "cause_right": 22,
+  "up_or_down_right": 22,
+  "missed": []
+ },
+ "controls": {
+  "total": 16,
+  "false_alarms": 0,
+  "closed_by_robots": 2,
+  "named": []
+ },
+ "baseline": {
+  "total": 22,
+  "up_or_down_right": 21,
+  "cause_family_right": 18,
+  "casefile_cause_right_on_same": 22
+ },
+ "rows": [
+  {
+   "id": "cert-expired",
+   "address": "https://expired.badssl.com/mcp",
+   "expect": [
+    "tls_expired"
+   ],
+   "planted": "badssl.com keeps an expired certificate on this host on purpose.",
+   "kind": "known fault",
+   "got": "tls_expired",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The HTTPS certificate has expired. The HTTPS certificate has EXPIRED, so browsers block the site.",
+   "who": "The tool's operator.",
+   "took_ms": 5490,
+   "baseline_saw": "TLS error",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "cert-wrong-name",
+   "address": "https://wrong.host.badssl.com/mcp",
+   "expect": [
+    "tls_hostname"
+   ],
+   "planted": "badssl.com serves a certificate for a different name here.",
+   "kind": "known fault",
+   "got": "tls_hostname",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The HTTPS certificate is for a different name. The HTTPS certificate is for a different name, not wrong.host.badssl.com, so browsers block the site.",
+   "who": "The tool's operator or its hosting platform.",
+   "took_ms": 982,
+   "baseline_saw": "TLS error",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "cert-self-signed",
+   "address": "https://self-signed.badssl.com/mcp",
+   "expect": [
+    "tls_untrusted"
+   ],
+   "planted": "badssl.com serves a self-signed certificate here.",
+   "kind": "known fault",
+   "got": "tls_untrusted",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The HTTPS certificate is not trusted. The HTTPS certificate is self-signed, so browsers don't trust it.",
+   "who": "The tool's operator.",
+   "took_ms": 5970,
+   "baseline_saw": "TLS error",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "cert-unknown-issuer",
+   "address": "https://untrusted-root.badssl.com/mcp",
+   "expect": [
+    "tls_untrusted"
+   ],
+   "planted": "badssl.com serves a certificate from an issuer nobody trusts.",
+   "kind": "known fault",
+   "got": "tls_untrusted",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The HTTPS certificate is not trusted. The HTTPS certificate is self-signed, so browsers don't trust it.",
+   "who": "The tool's operator.",
+   "took_ms": 2890,
+   "baseline_saw": "TLS error",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "dnssec-broken-1",
+   "address": "https://dnssec-failed.org/mcp",
+   "expect": [
+    "dns_dnssec"
+   ],
+   "planted": "A domain kept with broken DNSSEC signatures as a public test.",
+   "kind": "known fault",
+   "got": "dns_dnssec",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: DNSSEC is broken, so validating resolvers refuse the answer. DNSSEC is broken: validating resolvers refuse the answer, but it resolves fine with checking off.",
+   "who": "The domain's DNS host together with the registrar.",
+   "took_ms": 1074,
+   "baseline_saw": "name does not resolve",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "dnssec-broken-2",
+   "address": "https://rhybar.cz/mcp",
+   "expect": [
+    "dns_dnssec"
+   ],
+   "planted": "A second domain kept with broken DNSSEC as a public test.",
+   "kind": "known fault",
+   "got": "dns_dnssec",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: DNSSEC is broken, so validating resolvers refuse the answer. DNSSEC is broken: validating resolvers refuse the answer, but it resolves fine with checking off.",
+   "who": "The domain's DNS host together with the registrar.",
+   "took_ms": 5383,
+   "baseline_saw": "HTTP 200",
+   "baseline_state_right": false,
+   "baseline_family_right": false
+  },
+  {
+   "id": "dns-private-address",
+   "address": "https://localtest.me/mcp",
+   "expect": [
+    "dns_private"
+   ],
+   "planted": "A public name that points at 127.0.0.1.",
+   "kind": "known fault",
+   "got": "dns_private",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The name points at a private address nobody outside can reach. localtest.me points only to private or reserved addresses (127.0.0.1, ::1), which nobody on the intern",
+   "who": "The domain's owner (DNS records).",
+   "took_ms": 857,
+   "baseline_saw": "connection failed",
+   "baseline_state_right": true,
+   "baseline_family_right": false
+  },
+  {
+   "id": "dns-host-removed",
+   "address": "https://no-such-host-casefile-eval.iana.org/mcp",
+   "expect": [
+    "dns_record_removed"
+   ],
+   "planted": "A host name that does not exist under a domain that does.",
+   "kind": "known fault",
+   "got": "dns_record_removed",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The domain exists, but this host name was removed from DNS. no-such-host-casefile-eval.iana.org does not exist in DNS (NXDOMAIN from all three resolvers).",
+   "who": "The domain's owner (whoever manages its DNS records).",
+   "took_ms": 1183,
+   "baseline_saw": "name does not resolve",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "dns-empty-answer",
+   "address": "https://no-such-host-casefile-eval.example.com/mcp",
+   "expect": [
+    "dns_no_address",
+    "dns_record_removed"
+   ],
+   "planted": "A missing host name on a DNS provider that answers 'no data' instead of 'no such name'.",
+   "kind": "known fault",
+   "got": "dns_no_address",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: DNS has no address for this name. no-such-host-casefile-eval.example.com exists but has no A or AAAA records, so browsers have no address to connect to.",
+   "who": "The domain's owner (DNS records).",
+   "took_ms": 477,
+   "baseline_saw": "connection failed",
+   "baseline_state_right": true,
+   "baseline_family_right": false
+  },
+  {
+   "id": "domain-not-registered",
+   "address": "https://casefile-eval-not-registered-7q3x9.com/mcp",
+   "expect": [
+    "domain_unregistered"
+   ],
+   "planted": "A domain nobody has registered.",
+   "kind": "known fault",
+   "got": "domain_unregistered",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The domain is not registered any more. casefile-eval-not-registered-7q3x9.com is not registered: the registry has no record of it and the parent zone has no such dom",
+   "who": "Nobody can fix it at this address. The name is free for anyone to register.",
+   "took_ms": 225,
+   "baseline_saw": "name does not resolve",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "nothing-answers",
+   "address": "https://blackhole.webpagetest.org/mcp",
+   "expect": [
+    "connect_timeout"
+   ],
+   "planted": "A public test host that drops every packet.",
+   "kind": "known fault",
+   "got": "connect_timeout",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: Nothing answers at the IP address. The server at 3.219.212.117 doesn't answer (packets are dropped or the server is off) on port 443.",
+   "who": "The server's operator or hosting provider.",
+   "took_ms": 12467,
+   "baseline_saw": "connect timeout",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "tunnel-closed-cloudflare",
+   "address": "https://casefile-eval-closed-tunnel.trycloudflare.com/mcp",
+   "expect": [
+    "tunnel_closed"
+   ],
+   "planted": "A Cloudflare quick tunnel name with no tunnel behind it.",
+   "kind": "known fault",
+   "got": "tunnel_closed",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: It was a temporary tunnel, and the tunnel has closed (Cloudflare quick tunnel). casefile-eval-closed-tunnel.trycloudflare.com does not exist in DNS (NXDOMAIN from al",
+   "who": "The tool's author.",
+   "took_ms": 216,
+   "baseline_saw": "name does not resolve",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "tunnel-closed-ngrok",
+   "address": "https://casefile-eval-closed-tunnel.ngrok-free.app/mcp",
+   "expect": [
+    "tunnel_closed"
+   ],
+   "planted": "An ngrok name with no tunnel behind it.",
+   "kind": "known fault",
+   "got": "tunnel_closed",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: It was a temporary tunnel, and the tunnel has closed (ngrok). HTTP 404: the ngrok tunnel is offline (it ran from someone's own computer).",
+   "who": "The tool's author.",
+   "took_ms": 739,
+   "baseline_saw": "HTTP 404",
+   "baseline_state_right": true,
+   "baseline_family_right": false
+  },
+  {
+   "id": "app-gone-vercel",
+   "address": "https://casefile-eval-no-such-app.vercel.app/mcp",
+   "expect": [
+    "app_gone"
+   ],
+   "planted": "A Vercel name with no deployment.",
+   "kind": "known fault",
+   "got": "app_gone",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (Vercel). HTTP 404: Vercel reports DEPLOYMENT_NOT_FOUND: no deployment serves this address any more.",
+   "who": "The tool's author, on the hosting platform.",
+   "took_ms": 404,
+   "baseline_saw": "HTTP 404",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "app-gone-heroku",
+   "address": "https://casefile-eval-no-such-app.herokuapp.com/mcp",
+   "expect": [
+    "app_gone"
+   ],
+   "planted": "A Heroku name with no app.",
+   "kind": "known fault",
+   "got": "app_gone",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (Heroku). HTTP 404: Heroku has no app with this name.",
+   "who": "The tool's author, on the hosting platform.",
+   "took_ms": 786,
+   "baseline_saw": "HTTP 404",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "app-gone-render",
+   "address": "https://casefile-eval-no-such-app.onrender.com/mcp",
+   "expect": [
+    "app_gone"
+   ],
+   "planted": "A Render name with no service.",
+   "kind": "known fault",
+   "got": "app_gone",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (Render). HTTP 404: Render has no service behind this address.",
+   "who": "The tool's author, on the hosting platform.",
+   "took_ms": 419,
+   "baseline_saw": "HTTP 404",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "app-gone-railway",
+   "address": "https://casefile-eval-no-such-app.up.railway.app/mcp",
+   "expect": [
+    "app_gone"
+   ],
+   "planted": "A Railway name with no app.",
+   "kind": "known fault",
+   "got": "app_gone",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (Railway). HTTP 404: Railway has no running app behind this address.",
+   "who": "The tool's author, on the hosting platform.",
+   "took_ms": 409,
+   "baseline_saw": "HTTP 404",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "app-gone-github-pages",
+   "address": "https://casefile-eval-no-such-site.github.io/mcp",
+   "expect": [
+    "app_gone"
+   ],
+   "planted": "A GitHub Pages name with no site.",
+   "kind": "known fault",
+   "got": "app_gone",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (GitHub Pages). HTTP 404: GitHub Pages has no site at this address.",
+   "who": "The tool's author, on the hosting platform.",
+   "took_ms": 615,
+   "baseline_saw": "HTTP 405",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "app-gone-netlify",
+   "address": "https://casefile-eval-nosuch.netlify.app/mcp",
+   "expect": [
+    "app_gone"
+   ],
+   "planted": "A Netlify name with no site.",
+   "kind": "known fault",
+   "got": "app_gone",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The hosting platform says the app is gone (Netlify). HTTP 404: Netlify has no site at this address.",
+   "who": "The tool's author, on the hosting platform.",
+   "took_ms": 416,
+   "baseline_saw": "HTTP 404",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "name-gone-fly",
+   "address": "https://casefile-eval-no-such-app.fly.dev/mcp",
+   "expect": [
+    "platform_name_gone"
+   ],
+   "planted": "A Fly.io name that does not exist.",
+   "kind": "known fault",
+   "got": "platform_name_gone",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The app's name on the hosting platform no longer exists (Fly.io). casefile-eval-no-such-app.fly.dev does not exist in DNS (NXDOMAIN from all three resolvers).",
+   "who": "The tool's author, on the hosting platform.",
+   "took_ms": 352,
+   "baseline_saw": "name does not resolve",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "name-gone-workers",
+   "address": "https://casefile-eval-no-such.casefile-eval.workers.dev/mcp",
+   "expect": [
+    "platform_name_gone"
+   ],
+   "planted": "A Cloudflare Workers name that does not exist.",
+   "kind": "known fault",
+   "got": "platform_name_gone",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: The app's name on the hosting platform no longer exists (Cloudflare Workers). casefile-eval-no-such.casefile-eval.workers.dev does not exist in DNS (NXDOMAIN from al",
+   "who": "The tool's author, on the hosting platform.",
+   "took_ms": 828,
+   "baseline_saw": "name does not resolve",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  },
+  {
+   "id": "not-a-tool",
+   "address": "https://example.com/mcp",
+   "expect": [
+    "not_mcp"
+   ],
+   "planted": "An ordinary website with no tool at /mcp.",
+   "kind": "known fault",
+   "got": "not_mcp",
+   "right": true,
+   "state_right": true,
+   "summary": "This tool endpoint is DOWN. Cause: Something else answers here, not an MCP tool. The server does not take an MCP hello at this address (HTTP 405), so no MCP tool lives here.",
+   "who": "The tool's author.",
+   "took_ms": 601,
+   "baseline_saw": "HTTP 405",
+   "baseline_state_right": true,
+   "baseline_family_right": true
+  }
+ ],
+ "control_rows": [
+  {
+   "id": "wellknown",
+   "address": "https://wellknown.network/mcp",
+   "got": "alive",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://wellknown.network/mcp is UP. The MCP handshake works (server 'wellknown')."
+  },
+  {
+   "id": "context7",
+   "address": "https://mcp.context7.com/mcp",
+   "got": "alive",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://mcp.context7.com/mcp is UP. The MCP handshake works (server 'Context7')."
+  },
+  {
+   "id": "deepwiki",
+   "address": "https://mcp.deepwiki.com/mcp",
+   "got": "alive",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://mcp.deepwiki.com/mcp is UP. The MCP handshake works (server 'DeepWiki')."
+  },
+  {
+   "id": "cloudflare-docs",
+   "address": "https://docs.mcp.cloudflare.com/mcp",
+   "got": "alive",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://docs.mcp.cloudflare.com/mcp is UP. The MCP handshake works (server 'docs-ai-search')."
+  },
+  {
+   "id": "microsoft-learn",
+   "address": "https://learn.microsoft.com/api/mcp",
+   "got": "alive",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://learn.microsoft.com/api/mcp is UP. The MCP handshake works (server 'Microsoft Learn MCP Server')."
+  },
+  {
+   "id": "hugging-face",
+   "address": "https://huggingface.co/mcp",
+   "got": "alive",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://huggingface.co/mcp is UP. The MCP handshake works (server 'co.huggingface/mcp')."
+  },
+  {
+   "id": "github",
+   "address": "https://api.githubcopilot.com/mcp/",
+   "got": "alive_auth",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://api.githubcopilot.com/mcp/ is UP. The endpoint is up and asks for credentials (HTTP 401)."
+  },
+  {
+   "id": "notion",
+   "address": "https://mcp.notion.com/mcp",
+   "got": "alive_auth",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://mcp.notion.com/mcp is UP. The endpoint is up and asks for credentials (HTTP 401)."
+  },
+  {
+   "id": "stripe",
+   "address": "https://mcp.stripe.com/",
+   "got": "alive_auth",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://mcp.stripe.com/ is UP. The endpoint is up and asks for credentials (HTTP 401)."
+  },
+  {
+   "id": "exa",
+   "address": "https://mcp.exa.ai/mcp",
+   "got": "alive",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://mcp.exa.ai/mcp is UP. The MCP handshake works (server 'exa-search-server')."
+  },
+  {
+   "id": "atlassian",
+   "address": "https://mcp.atlassian.com/v1/sse",
+   "got": "alive_auth",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://mcp.atlassian.com/v1/sse is UP. The endpoint is up and asks for credentials (HTTP 401)."
+  },
+  {
+   "id": "paypal",
+   "address": "https://mcp.paypal.com/mcp",
+   "got": "alive_auth",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://mcp.paypal.com/mcp is UP. The endpoint is up and asks for credentials (HTTP 401)."
+  },
+  {
+   "id": "canva",
+   "address": "https://mcp.canva.com/mcp",
+   "got": "alive_auth",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://mcp.canva.com/mcp is UP. The endpoint is up and asks for credentials (HTTP 401)."
+  },
+  {
+   "id": "aws-knowledge",
+   "address": "https://knowledge-mcp.global.api.aws/",
+   "got": "alive",
+   "state": "up",
+   "false_alarm": false,
+   "summary": "https://knowledge-mcp.global.api.aws/ is UP. The MCP handshake works (server 'AWSKnowledgeMCP')."
+  },
+  {
+   "id": "linear",
+   "address": "https://mcp.linear.app/mcp",
+   "note": "Up, and closed to checks by robots.txt. 'Closed' is not a false alarm; 'down' would be.",
+   "got": "robots_closed",
+   "state": "closed",
+   "false_alarm": false,
+   "summary": "https://mcp.linear.app/mcp was NOT contacted. The server is up, but line 3 of its robots.txt, 'Disallow: /' (for User-agent: *), tells automated checkers to stay away from this address. A registry tha"
+  },
+  {
+   "id": "sentry",
+   "address": "https://mcp.sentry.dev/mcp",
+   "note": "Up, and closed to checks by robots.txt.",
+   "got": "robots_closed",
+   "state": "closed",
+   "false_alarm": false,
+   "summary": "https://mcp.sentry.dev/mcp was NOT contacted. The server is up, but line 5 of its robots.txt, 'Disallow: /mcp' (for User-agent: *), tells automated checkers to stay away from this address. A registry "
+  }
+ ]
+}

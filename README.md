@@ -1,0 +1,163 @@
+# Casefile: why an AI tool is down, and who has to fix it
+
+When a remote AI tool stops answering, an agent sees one thing: an error. It retries, burns tokens, and
+fails again. Casefile checks the tool from the outside, layer by layer, and answers the two questions
+that matter: **why is it down, and who has to fix it.** It also tells the agent what to do next
+(use it, wait, or switch) and can hand it a replacement that answers right now.
+
+I pointed it at every remote tool the [Wellknown](https://wellknown.network) index lists as
+unavailable. The result surprised me.
+
+## At a glance
+
+**Two out of three tools listed as unavailable are not down.**
+
+| Of 15,561 tools checked | | |
+|---|---|---|
+| **10,214** | 66 in 100 | The server is up. A robots.txt rule covers the tool's address, so a careful health check stays out and the tool gets listed as down. |
+| **4,763** | 31 in 100 | Really broken. Casefile names the cause and the owner for each one. |
+| **584** | 4 in 100 | Answer an MCP hello right now. |
+
+- The rule that closes most of them was written for search engines: `Disallow: /` (3,454 tools),
+  `Disallow: /api/` (3,161), `Disallow: /mcp` (2,256). The fix is one line, `Allow: /api/mcp`.
+- This includes tools you know. The official Linear and Sentry MCP servers are both listed as
+  unavailable, and both are fine.
+- Of the really broken ones, 47 in 100 can only be fixed by the author (the listing points at an app
+  that was deleted or an address that was never real), and 7 in 100 were temporary tunnels from
+  someone's laptop that closed long ago.
+- No language model decides anything. Code decides, and every claim carries the evidence it came from.
+
+Live page, no login: _link added at submission_
+
+Video: _link added at submission_
+
+## How it uses the partner tech
+
+| Partner | What Casefile does with it |
+|---|---|
+| **Wellknown** | The whole census is built on the index: the paged list API gave the 15,814 unavailable MCP addresses. `diagnose_listing` reads one listing and Wellknown's own last checks and says whether they agree with a fresh diagnosis. `find_working_replacement` asks Wellknown's search for live tools, then says hello to each one before recommending it. Wellknown's own check records are also my independent answer sheet (see the evaluation). |
+| **BoxLite** | The page, the JSON API, the MCP endpoint and the fault lab (20 tool addresses that are broken on purpose) run in one BoxLite cloud box behind its public address. |
+| **Sandcovery** | Not used, on purpose. Its terms do not allow probing other people's systems from its runtimes, and probing is what Casefile does. I would rather skip a prize than bend that. |
+
+## Try it (for judges)
+
+1. Open the page. It starts on the census, so there is something to read before you click anything.
+2. Click **Linear's tool, listed as unavailable**. That is a recorded case, so it opens at once.
+   Then press **Check it** to run the same check live (about two seconds).
+3. Type any tool address or Wellknown handle of your own.
+4. Add it to an agent:
+
+   ```
+   claude mcp add --transport http casefile https://<the page's address>/mcp
+   ```
+
+   Then ask: *"The tool at https://expired.badssl.com/mcp keeps failing. Why, and what should I use instead?"*
+
+MCP tools: `diagnose_tool`, `diagnose_listing`, `find_working_replacement`, `census_summary`.
+All are read-only.
+
+Run it yourself:
+
+```
+uv sync
+uv run python -m casefile.server        # http://127.0.0.1:8080
+uv run pytest                           # 56 offline tests
+uv run python -m evals.run              # the replayable evaluation (needs internet)
+```
+
+## How it works
+
+Seven checks, in the order a request travels. The first one that fails is the cause, and the
+checks after it are not blamed for it.
+
+1. **Domain registration** (RDAP): is the name still registered, or on hold?
+2. **DNS** (three public resolvers, DNSSEC, the zone's own name servers)
+3. **Routing** (is the address announced on the internet at all)
+4. **Connection** (TCP on port 443)
+5. **Certificate** (expired, wrong name, untrusted, or no site for this name)
+6. **robots.txt**: read first, and obeyed. If it closes the tool's address, Casefile stops here.
+7. **MCP hello**: one `initialize` request, the same first message any client sends. No tool is listed or called.
+
+Then code maps what it saw to one of 41 named outcomes, each with an owner, fix steps, and advice
+for a calling agent. It also knows the "nothing here" pages of 17 hosting platforms and the
+address patterns of 45, 15 of them temporary tunnels and sandboxes. So "HTTP 404" becomes "the
+Vercel deployment was deleted" or "this was an ngrok tunnel from someone's computer".
+
+## Evaluation
+
+Everything here can be re-run. The misses are named.
+
+| Test | Result |
+|---|---|
+| **Known faults.** 22 public addresses broken in one known way (expired certificate, broken DNSSEC, unregistered domain, deleted app on six platforms, closed tunnels, and so on). The answer is written down in `evals/answer_key.json` before Casefile runs. | Exact cause named in **22 of 22**. On the first run it was 20 of 22: it missed the GitHub Pages and Netlify "no site here" pages. I added those two and it passes now. |
+| **Fault lab.** 20 more faults planted in Casefile's own server (`/lab/...`): hangs, crashes, a paywall, a moved tool, a tool closed by robots.txt. | 16 of them are checked offline in the unit tests. All 20 join the live replay with `python -m evals.run --lab <address>`. |
+| **Healthy controls.** 16 well-known tools that work (GitHub, Notion, Stripe, Hugging Face and others). | **0 false alarms.** |
+| **Baseline: a plain health check** on the same 22 faults (one request, 2xx means up). | Right about up or down in 21, right kind of cause in 18, and it names no owner and no fix. It called a broken-DNSSEC domain healthy. |
+| **Control from the index.** 936 tools Wellknown lists as live. | Casefile called 5 down (0.5%). Looking again: 1 really is gone, 1 lists a placeholder as its address, 3 were brief blips. I added one retry because of those 3. |
+| **Second look.** Every silent or erroring server, checked again four hours later. | **1,001 of 1,021** still broken. |
+| **Against the index's own records**, on random samples. | Closed by robots.txt: Wellknown's own last check says the same in **150 of 150**. Broken: the same kind of failure in 110 of 131, seen days apart. |
+
+One command replays the first four rows: `uv run python -m evals.run`.
+
+### The mistake that became evidence
+
+My first robots.txt reader used Python's standard library. It takes the first rule that matches.
+The standard (RFC 9309) says the longest rule wins. So for a file that says `Allow: /` and then
+`Disallow: /mcp`, my reader went in where it should have stayed out.
+
+I caught it because Wellknown's own records disagreed with mine on 39 of 43 sampled tools. I stopped
+the run, wrote a reader that follows the standard (`casefile/robots.py`, 11 tests), threw the results
+away and started over.
+
+By then the wrong reader had already said hello to 773 tools that a correct reader keeps out.
+742 of them answered. I am not proud of how I learned it, but it is the reason I can say these
+tools are closed, not broken.
+
+### One more thing the data shows
+
+In a sample of 148 tools that answer right now, 32 are still recorded by the index as "disallowed by
+robots.txt". In 21 of those, the owner already wrote an `Allow` line for the tool next to a broader
+`Disallow`. Read by the standard, those files let a checker in. I cannot see the index's checker, so
+I can only report the pattern. Another 41 answer with HTTP 402 (payment required before the hello),
+which the index counts as a failed check.
+
+## Cost and time
+
+- **Money:** no model calls, no paid APIs. The only cost is one small box to host the page.
+- **One check:** about 2 seconds (median 1.8 s, 9 in 10 under 3.6 s). A dead name is answered in 0.3 s.
+- **The full census:** 15,814 addresses in about 30 minutes from one machine.
+- **Load on other people's servers:** one robots.txt request per host, then at most one hello per
+  tool address, one at a time per host, never more than 25 hellos to one host.
+
+Who would use it: an agent that needs to stop retrying a dead tool; a tool author asking why their
+tool is listed as unavailable; a registry that wants a cause and an owner next to each red label.
+
+## Limits
+
+- It sees a tool from the outside, from one place. A fault inside the tool, behind a working hello,
+  is invisible to it.
+- It never contacts an address that robots.txt closes. For those it can say the server is up, not
+  that the tool works.
+- Public addresses on ports 80 and 443 only. It does not log in anywhere.
+- The totals are one run (Dec 11, 2026, 7:30 PM to midnight Eastern). Tools come back and tools die.
+- 253 addresses were not checked (odd ports, or more than 25 tools on one host).
+- 416 broken tools sit on names an outsider could register or claim, and so receive the calls agents
+  still send. That is a real risk, so those are counted here and never listed. The raw run data is
+  not in this repository for the same reason.
+
+## Safety
+
+Strangers type addresses into this, so every address goes through `casefile/guard.py`: public names
+and public IP addresses only, ports 80 and 443 only, and every connection is pinned to an address
+that was checked first, so a DNS answer cannot steer it into a private network. Redirects are
+checked again at every hop. There are per-caller and whole-server rate limits, a cap on checks
+running at once, and a two-minute cache. An independent security review was done before the page
+went public.
+
+## Built during the hackathon
+
+All of it was built inside the Agent Stack 48 window (Dec 11 to 13, 2026): the checks, the cause
+table, the robots.txt reader, the census, the page, the MCP server, the fault lab and the tests.
+Listings and status labels are Wellknown's. The diagnosis is Casefile's own.
+
+MIT licence.

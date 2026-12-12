@@ -1,0 +1,31 @@
+[project]
+name = "casefile"
+version = "0.1.0"
+description = "Why an AI tool is down, and who has to fix it. An MCP server and web page that diagnose remote tool endpoints from the outside in."
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "dnspython>=2.9.2",
+    "httpx>=0.29.0",
+    "mcp>=2.3.0",
+    "starlette>=1.10.0",
+    "uvicorn>=0.56.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["casefile"]
+
+[tool.setuptools.package-data]
+casefile = ["web/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

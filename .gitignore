@@ -1,0 +1,7 @@
+# raw run data stays local: it holds other people's error pages and our own address
+data/
+.venv/
+__pycache__/
+*.pyc
+.env
+.pytest_cache/
