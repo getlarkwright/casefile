@@ -79,12 +79,12 @@ F["contacted_by_mistake"] = {"count": len(hit), "answered": sum(o["group"] == "a
 
 e, lc, sl, ia, cm = F["eval"], F["live_control"], F["second_look"], F["index_agreement"], F["contacted_by_mistake"]
 n = lambda x: f"{x:,}"
-lab_note = "" if e["lab"] else " Twenty more are planted in this server's own fault lab and join the replay once it has a public address."
+lab_note = "" if e["lab"] else " Twenty more faults are planted in a lab that comes with the code; the unit tests check 16 of them without a network."
 s["findings"] = F
 s["evaluation"] = {
     "intro": "Casefile is tested on addresses that are broken in a way we know in advance, on healthy tools as a control, and against the index's own records. The misses are named in the README.",
     "rows": [
-        ["Known faults", f"Named the exact cause in {e['faults']['cause_right']} of {e['faults']['total']}.{lab_note} One command replays it: python -m evals.run"],
+        ["Known faults", f"Named the exact cause in {e['faults']['cause_right']} of {e['faults']['total']}. One command replays it: python -m evals.run.{lab_note}"],
         ["Healthy controls", f"{e['controls']['false_alarms']} false alarms in {e['controls']['total']} well-known tools."],
         # The plain check is one live request, so it wobbles: four replays on Dec 12 gave 18, 16, 17 and 17.
         ["A plain health check, same faults", f"Right about up or down in {e['baseline']['up_or_down_right']} of {e['baseline']['total']}, right kind of cause in 16 to 18 depending on the run. It names no owner and no fix."],

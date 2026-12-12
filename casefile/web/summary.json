@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-12T15:32:40Z",
+ "generated_at": "2026-12-12T19:09:11Z",
  "checked_from": "2026-12-12T00:30:29Z",
  "checked_to": "2026-12-12T04:52:45Z",
  "index": {
@@ -1008,7 +1008,7 @@
   "rows": [
    [
     "Known faults",
-    "Named the exact cause in 22 of 22. Twenty more are planted in this server's own fault lab and join the replay once it has a public address. One command replays it: python -m evals.run"
+    "Named the exact cause in 22 of 22. One command replays it: python -m evals.run. Twenty more faults are planted in a lab that comes with the code; the unit tests check 16 of them without a network."
    ],
    [
     "Healthy controls",

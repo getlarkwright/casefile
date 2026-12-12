@@ -32,7 +32,7 @@ unavailable. The result surprised me.
   someone's laptop that closed long ago.
 - No language model decides anything. Code decides, and every claim carries the evidence it came from.
 
-Live page, no login: _link added at submission_
+Live page, no login: https://casefile.larkwright.com
 
 Video: _link added at submission_
 
@@ -69,7 +69,7 @@ the diagnosis is Casefile's.
 4. Add it to an agent:
 
    ```
-   claude mcp add --transport http casefile https://<the page's address>/mcp
+   claude mcp add --transport http casefile https://casefile.larkwright.com/mcp
    ```
 
    Then ask: *"The tool at https://expired.badssl.com/mcp keeps failing. Why, and what should I use instead?"*
@@ -209,6 +209,14 @@ The hosted checker also limits what is checked, not only who asks:
 
 The hosted copy at casefile.larkwright.com runs on Larkwright's own server. Its checks leave from one
 address, and other sites on that server share it. That is why the rules are this strict.
+
+That server's front door adds rules of its own, which are not Casefile's:
+
+- On the page, a tool address written as a bare IP number is refused by the front door before Casefile
+  sees it. Names work. Through `/mcp` Casefile answers such an address itself.
+- `/mcp` takes POST only.
+- A caller gets 20 requests a second. Ten refused requests inside a minute block that caller's
+  address for a day.
 
 These are settings (`CASEFILE_HOST_GAP`, `CASEFILE_DAY_CHECKS`, `CASEFILE_CALLER_DAY`, `CASEFILE_UNTIL`,
 `CASEFILE_HTTPS_ONLY`, `CASEFILE_DENY`, `CASEFILE_DENY_NETS`, `CASEFILE_NO_IPV6`, `CASEFILE_NO_DEEP`,
