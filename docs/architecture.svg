@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" width="960" height="470" role="img" aria-labelledby="t d" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+  <title id="t">Casefile architecture</title>
+  <desc id="d">An agent or a browser asks the Casefile server. The server reads the Wellknown index and checks the tool from the outside in: registration, DNS, routing, connection, certificate, robots.txt, then one MCP hello. Code maps the result to a cause, an owner and advice.</desc>
+  <rect width="960" height="470" fill="#EDF1F4"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0F2238"/></marker>
+  </defs>
+  <g font-size="15" fill="#0F2238">
+    <!-- callers -->
+    <rect x="24" y="70" width="170" height="64" fill="#fff" stroke="#0F2238" stroke-width="1.5"/>
+    <text x="109" y="97" text-anchor="middle" font-weight="700">An agent</text>
+    <text x="109" y="118" text-anchor="middle" font-size="13" fill="#4A5B70">MCP client, POST /mcp</text>
+    <rect x="24" y="170" width="170" height="64" fill="#fff" stroke="#0F2238" stroke-width="1.5"/>
+    <text x="109" y="197" text-anchor="middle" font-weight="700">A person</text>
+    <text x="109" y="218" text-anchor="middle" font-size="13" fill="#4A5B70">the page, /api/...</text>
+    <line x1="194" y1="102" x2="234" y2="140" stroke="#0F2238" stroke-width="1.5" marker-end="url(#a)"/>
+    <line x1="194" y1="202" x2="234" y2="170" stroke="#0F2238" stroke-width="1.5" marker-end="url(#a)"/>
+
+    <!-- the server -->
+    <rect x="236" y="40" width="352" height="330" fill="#fff" stroke="#0F2238" stroke-width="2"/>
+    <text x="256" y="68" font-family="Georgia, 'Liberation Serif', serif" font-size="20" font-weight="700">Casefile server</text>
+    <text x="256" y="88" font-size="13" fill="#4A5B70">one process on BoxLite, no database, no model</text>
+    <g font-size="14">
+      <rect x="256" y="104" width="312" height="40" fill="#EDF1F4"/>
+      <text x="268" y="129"><tspan font-weight="700">Limits</tspan>  per caller, cache, time budget</text>
+      <rect x="256" y="152" width="312" height="40" fill="#EDF1F4"/>
+      <text x="268" y="177"><tspan font-weight="700">Guard</tspan>  public addresses, ports 80 and 443</text>
+      <rect x="256" y="200" width="312" height="40" fill="#EDF1F4"/>
+      <text x="268" y="225"><tspan font-weight="700">Seven checks</tspan>  first failure is the cause</text>
+      <rect x="256" y="248" width="312" height="40" fill="#EDF1F4"/>
+      <text x="268" y="273"><tspan font-weight="700">Cause table</tspan>  41 outcomes, owner, fix</text>
+      <rect x="256" y="296" width="312" height="40" fill="#EDF1F4"/>
+      <text x="268" y="321"><tspan font-weight="700">Advice</tspan>  use it, wait, or switch</text>
+    </g>
+    <text x="256" y="358" font-size="13" fill="#4A5B70">/lab: 20 tools broken on purpose, as an answer key</text>
+
+    <!-- wellknown -->
+    <rect x="640" y="40" width="296" height="92" fill="#fff" stroke="#0F2238" stroke-width="1.5"/>
+    <text x="656" y="66" font-weight="700">Wellknown index</text>
+    <text x="656" y="88" font-size="13" fill="#4A5B70">the listing and its status label</text>
+    <text x="656" y="106" font-size="13" fill="#4A5B70">its own last checks (our answer sheet)</text>
+    <text x="656" y="124" font-size="13" fill="#4A5B70">search for live replacements</text>
+    <line x1="588" y1="86" x2="638" y2="86" stroke="#0F2238" stroke-width="1.5" marker-end="url(#a)"/>
+
+    <!-- the tool -->
+    <rect x="640" y="156" width="296" height="214" fill="#fff" stroke="#0F2238" stroke-width="1.5"/>
+    <text x="656" y="182" font-weight="700">The tool being checked</text>
+    <g font-size="13.5">
+      <text x="656" y="206">1  Domain registration (RDAP)</text>
+      <text x="656" y="228">2  DNS, three public resolvers</text>
+      <text x="656" y="250">3  Routing</text>
+      <text x="656" y="272">4  Connection, port 443</text>
+      <text x="656" y="294">5  HTTPS certificate</text>
+      <rect x="648" y="302" width="280" height="24" fill="#FBE7B0"/>
+      <text x="656" y="319">6  robots.txt, read first and obeyed</text>
+      <text x="656" y="344">7  One MCP hello (no tool is called)</text>
+    </g>
+    <line x1="588" y1="220" x2="638" y2="220" stroke="#0F2238" stroke-width="1.5" marker-end="url(#a)"/>
+
+    <!-- census -->
+    <rect x="24" y="398" width="912" height="50" fill="#fff" stroke="#C4CEDA" stroke-width="1.5"/>
+    <text x="40" y="428" font-size="14"><tspan font-weight="700">Census</tspan>  the same checks run over 15,814 listed addresses.  <tspan fill="#DE9E00" font-weight="700">10,214</tspan> closed by robots.txt,  <tspan fill="#B32046" font-weight="700">4,763</tspan> really broken,  <tspan fill="#1763BD" font-weight="700">584</tspan> answer now.</text>
+  </g>
+</svg>

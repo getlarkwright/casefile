@@ -67,6 +67,8 @@ uv run python -m evals.run              # the replayable evaluation (needs inter
 
 ## How it works
 
+![Casefile architecture: an agent or a person asks the server, which reads the Wellknown index and checks the tool from the outside in](docs/architecture.svg)
+
 Seven checks, in the order a request travels. The first one that fails is the cause, and the
 checks after it are not blamed for it.
 
