@@ -315,7 +315,7 @@ Disallow: /api/
     const day = (s.checked_to || "").slice(0, 10);
     drawField(calm ? 1 : 0);
     const per = Number($("field").dataset.per || 1);
-    $("asof").textContent = "Each square is " + (per === 1 ? "one tool" : per + " tools") + ". Run made on " + day
+    $("asof").textContent = "Each square is " + (per === 1 ? "one tool" : per + " tools") + ". Run made on " + day + " (UTC)"
       + " across " + num(s.hosts_checked) + " hosts" + (by.not_checked.count ? ". " + num(by.not_checked.count) + " were not checked" : "") + ".";
     $("field").setAttribute("aria-label", num(closed.count) + " tools are up but closed to checks by robots.txt, "
       + num(broken.count) + " are really broken, and " + num(up.count) + " answer now.");

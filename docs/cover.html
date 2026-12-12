@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Casefile cover</title>
+<style>
+html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #EDF1F4; color: #0F2238; }
+body { font-family: "Ubuntu", "Segoe UI", Arial, sans-serif; position: relative; }
+canvas { position: absolute; right: 96px; top: 96px; }
+.text { position: absolute; left: 110px; top: 150px; width: 860px; }
+.name { font-family: Charter, "Liberation Serif", Georgia, serif; font-weight: 700; font-size: 54px; margin: 0 0 54px; }
+h1 { font-family: Charter, "Liberation Serif", Georgia, serif; font-weight: 700; font-size: 112px; line-height: 1.02; margin: 0 0 44px; letter-spacing: -0.012em; }
+p { font-size: 40px; line-height: 1.35; margin: 0; max-width: 21em; }
+.key { position: absolute; left: 110px; bottom: 96px; display: flex; gap: 56px; font-size: 30px; }
+.key span { display: flex; align-items: center; gap: 14px; }
+.key i { width: 26px; height: 26px; display: block; }
+</style></head>
+<body>
+<canvas id="f" width="760" height="888"></canvas>
+<div class="text">
+  <div class="name">Casefile</div>
+  <h1>Two out of three AI tools listed as unavailable are not down.</h1>
+  <p>Why an AI tool is down, and who has to fix it. Checked across 15,561 tools.</p>
+</div>
+<div class="key">
+  <span><i style="background:#DE9E00"></i>closed by robots.txt</span>
+  <span><i style="background:#B32046"></i>really broken</span>
+  <span><i style="background:#1763BD"></i>answers now</span>
+</div>
+<script>
+(function () {
+  // one square is 5 tools; the counts are the run's totals
+  var parts = [["#DE9E00", 10214], ["#B32046", 4763], ["#1763BD", 584]], per = 5, size = 11, gap = 3;
+  var cv = document.getElementById("f"), g = cv.getContext("2d"), cols = Math.floor((cv.width + gap) / (size + gap)), k = 0;
+  parts.forEach(function (p) {
+    g.fillStyle = p[0];
+    for (var i = 0; i < Math.round(p[1] / per); i++, k++) {
+      g.fillRect((k % cols) * (size + gap), Math.floor(k / cols) * (size + gap), size, size);
+    }
+  });
+})();
+</script>
+</body></html>

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Casefile: why an AI tool is down, and who has to fix it</title>
+<style>
+@page { size: 1280px 720px; margin: 0; }
+:root { --paper:#EDF1F4; --sheet:#FFFFFF; --ink:#0F2238; --soft:#4A5B70; --line:#C4CEDA;
+        --closed:#DE9E00; --broken:#B32046; --answers:#1763BD; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--paper); color: var(--ink);
+  -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: "Ubuntu", "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 22px; line-height: 1.45; }
+.slide { width: 1280px; height: 720px; padding: 64px 84px 56px; position: relative; overflow: hidden;
+  page-break-after: always; break-after: page; background: var(--paper); }
+.slide:last-child { page-break-after: auto; break-after: auto; }
+h1, h2, .num { font-family: Charter, "Bitstream Charter", "Iowan Old Style", "Liberation Serif", Georgia, serif; font-weight: 700; }
+h1 { font-size: 76px; line-height: 1.04; margin: 0 0 26px; letter-spacing: -0.01em; max-width: 18ch; }
+h2 { font-size: 44px; line-height: 1.1; margin: 0 0 22px; max-width: 26ch; }
+p { margin: 0 0 14px; max-width: 62ch; }
+.soft { color: var(--soft); }
+.foot { position: absolute; left: 84px; right: 84px; bottom: 30px; font-size: 15px; color: var(--soft);
+  display: flex; justify-content: space-between; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: start; }
+.sheet { background: var(--sheet); border: 1.5px solid var(--ink); padding: 22px 26px; }
+code, pre { font-family: "DejaVu Sans Mono", "Ubuntu Mono", Menlo, Consolas, monospace; }
+pre { margin: 0; font-size: 21px; line-height: 1.55; }
+mark { background: #FBE7B0; color: inherit; padding: 0 4px; }
+/* waffle: 200 cells, one cell is half a percent */
+.waffle { display: grid; grid-template-columns: repeat(20, 1fr); gap: 5px; width: 100%; }
+.waffle i { display: block; aspect-ratio: 1; }
+.c { background: var(--closed); } .b { background: var(--broken); } .a { background: var(--answers); }
+.key { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-top: 22px; }
+.key .num { font-size: 40px; line-height: 1; display: flex; align-items: center; gap: 12px; }
+.key .num::before { content: ""; width: 18px; height: 18px; background: var(--sw); flex: none; }
+.key p { font-size: 18px; margin: 8px 0 0; }
+/* bars */
+.bars { display: grid; gap: 11px; }
+.bar { font-size: 18px; }
+.bar .row { display: flex; justify-content: space-between; gap: 16px; }
+.bar .row b { font-family: Charter, "Liberation Serif", Georgia, serif; }
+.bar .track { height: 8px; background: var(--line); margin-top: 4px; }
+.bar .fill { height: 8px; background: var(--fill, var(--broken)); }
+table { border-collapse: collapse; width: 100%; font-size: 18.5px; }
+td { border-top: 1px solid var(--line); padding: 9px 14px 9px 0; vertical-align: top; }
+td:first-child { font-weight: 700; width: 31%; }
+ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 8px; }
+ol.steps li { counter-increment: s; display: grid; grid-template-columns: 34px 1fr; font-size: 20px; }
+ol.steps li::before { content: counter(s); font-family: Charter, "Liberation Serif", Georgia, serif; font-weight: 700; color: var(--soft); }
+ol.steps li.stop { color: var(--broken); font-weight: 700; }
+ul.plain { margin: 0; padding-left: 22px; font-size: 20px; }
+ul.plain li { margin-bottom: 8px; }
+</style>
+</head>
+<body>
+
+<section class="slide" style="padding-top: 150px">
+  <h1>Casefile: why an AI tool is down, and who has to fix it</h1>
+  <p style="font-size: 26px; max-width: 46ch">An MCP server and a web page that check a remote tool from the outside in, and tell an agent what to do next.</p>
+  <div class="foot"><span>Agent Stack 48, Track 02 (Tools and Toolkits)</span><span>Larkwright, solo entry</span></div>
+</section>
+
+<section class="slide">
+  <h2>An agent sees one thing: an error</h2>
+  <div class="cols" style="margin-top: 34px">
+    <div>
+      <p>It retries. It spends tokens. It fails again.</p>
+      <p>Nothing tells it which of three very different things happened.</p>
+      <p class="soft" style="margin-top: 26px">A person on call would ask the same three questions before touching anything. Casefile answers them in about two seconds, with the evidence.</p>
+    </div>
+    <div class="sheet">
+      <ol class="steps">
+        <li>Is the tool gone for good, having a bad minute, or not broken at all?</li>
+        <li>Whose job is it to fix: the author, the server's operator, whoever runs DNS, the domain's owner?</li>
+        <li>What should I do now: use it, wait, or switch to a tool that answers?</li>
+      </ol>
+    </div>
+  </div>
+  <div class="foot"><span>Casefile</span><span>2</span></div>
+</section>
+
+<section class="slide">
+  <h2>Two out of three tools listed as unavailable are not down</h2>
+  <div class="cols" style="grid-template-columns: 520px 1fr; align-items: start">
+    <div class="sheet"><div class="waffle" id="waffle"></div></div>
+    <div>
+      <p>The Wellknown index lists 15,814 remote MCP tools as unavailable. Casefile checked 15,561 of them, on 13,761 hosts.</p>
+      <div class="key" style="grid-template-columns: 1fr; gap: 16px">
+        <div><div class="num" style="--sw: var(--closed)">10,214</div><p>66 in 100. The server is up. A robots.txt rule keeps the health check away from the tool.</p></div>
+        <div><div class="num" style="--sw: var(--broken)">4,763</div><p>31 in 100. Really broken. Each one gets a cause and an owner.</p></div>
+        <div><div class="num" style="--sw: var(--answers)">584</div><p>4 in 100. They answer a hello right now.</p></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>One square is half a percent. Run made Dec 11, 2026.</span><span>3</span></div>
+</section>
+
+<section class="slide">
+  <h2>They are closed by a line written for search engines</h2>
+  <div class="cols">
+    <div>
+      <div class="bars" style="--fill: var(--closed)">
+        <div class="bar"><div class="row"><span><code>Disallow: /</code> closes the whole site</span><b>3,454</b></div><div class="track"><div class="fill" style="width: 100%; --fill: var(--closed)"></div></div></div>
+        <div class="bar"><div class="row"><span><code>Disallow: /api/</code> closes the API, and the tool with it</span><b>3,161</b></div><div class="track"><div class="fill" style="width: 91.5%; --fill: var(--closed)"></div></div></div>
+        <div class="bar"><div class="row"><span><code>Disallow: /mcp</code> names the tool's own address</span><b>2,256</b></div><div class="track"><div class="fill" style="width: 65.3%; --fill: var(--closed)"></div></div></div>
+        <div class="bar"><div class="row"><span><code>Disallow: /mcp/</code></span><b>806</b></div><div class="track"><div class="fill" style="width: 23.3%; --fill: var(--closed)"></div></div></div>
+      </div>
+      <p style="margin-top: 26px">The official Linear and Sentry MCP servers are both listed as unavailable. Both are up.</p>
+      <p class="soft">Casefile reads the rule and does not contact the tool. It shows the line, and the fix.</p>
+    </div>
+    <div>
+      <p><b>The fix is one line.</b> In robots.txt the longest matching rule wins, so this opens the tool and nothing else.</p>
+      <div class="sheet"><pre>User-agent: *
+Disallow: /api/
+<mark>Allow: /api/mcp</mark></pre></div>
+    </div>
+  </div>
+  <div class="foot"><span>Casefile</span><span>4</span></div>
+</section>
+
+<section class="slide">
+  <h2>The 4,763 really broken ones, by cause and by owner</h2>
+  <div class="cols">
+    <div class="bars">
+      <div class="bar"><div class="row"><span>The hosting platform says the app is gone</span><b>1,066</b></div><div class="track"><div class="fill" style="width: 100%"></div></div></div>
+      <div class="bar"><div class="row"><span>The server is up, but no tool at this address</span><b>690</b></div><div class="track"><div class="fill" style="width: 64.7%"></div></div></div>
+      <div class="bar"><div class="row"><span>The host name was removed from DNS</span><b>536</b></div><div class="track"><div class="fill" style="width: 50.3%"></div></div></div>
+      <div class="bar"><div class="row"><span>The server answers with an error</span><b>378</b></div><div class="track"><div class="fill" style="width: 35.5%"></div></div></div>
+      <div class="bar"><div class="row"><span>A temporary tunnel that has closed</span><b>342</b></div><div class="track"><div class="fill" style="width: 32.1%"></div></div></div>
+      <div class="bar"><div class="row"><span>The listed address is not a real address</span><b>271</b></div><div class="track"><div class="fill" style="width: 25.4%"></div></div></div>
+      <div class="bar"><div class="row"><span>No HTTPS site for this name</span><b>214</b></div><div class="track"><div class="fill" style="width: 20.1%"></div></div></div>
+    </div>
+    <div>
+      <p><b>Who has to fix them</b></p>
+      <div class="bars">
+        <div class="bar"><div class="row"><span>The author (the listing points at nothing)</span><b>2,247</b></div><div class="track"><div class="fill" style="width: 100%"></div></div></div>
+        <div class="bar"><div class="row"><span>The operator (the server itself)</span><b>832</b></div><div class="track"><div class="fill" style="width: 37%"></div></div></div>
+        <div class="bar"><div class="row"><span>Whoever runs the tool's DNS</span><b>823</b></div><div class="track"><div class="fill" style="width: 36.6%"></div></div></div>
+        <div class="bar"><div class="row"><span>The operator (certificate)</span><b>396</b></div><div class="track"><div class="fill" style="width: 17.6%"></div></div></div>
+        <div class="bar"><div class="row"><span>The author (a closed tunnel was listed)</span><b>342</b></div><div class="track"><div class="fill" style="width: 15.2%"></div></div></div>
+      </div>
+      <p class="soft" style="margin-top: 18px; font-size: 18px">416 of them sit on names an outsider could claim and so receive the calls agents still send. Counted, never listed.</p>
+    </div>
+  </div>
+  <div class="foot"><span>Casefile</span><span>5</span></div>
+</section>
+
+<section class="slide">
+  <h2>How it works: seven checks, in the order a request travels</h2>
+  <div class="cols" style="grid-template-columns: 470px 1fr">
+    <div class="sheet">
+      <ol class="steps" style="gap: 14px; font-size: 22px">
+        <li>Domain registration</li>
+        <li>DNS, from three resolvers</li>
+        <li>Internet routing</li>
+        <li>Connection on port 443</li>
+        <li>HTTPS certificate</li>
+        <li>robots.txt, read first and obeyed</li>
+        <li>One MCP hello</li>
+      </ol>
+    </div>
+    <div style="font-size: 20px">
+      <p>The first check that fails is the cause. The checks after it are not blamed.</p>
+      <p>Code maps what it saw to one of 41 named outcomes. Each has an owner, fix steps, and one instruction for the agent: use it, wait, or switch.</p>
+      <p>No language model decides anything. Every claim carries the evidence it came from.</p>
+      <p style="margin-top: 16px"><b>Four MCP tools, all read-only</b></p>
+      <ul class="plain" style="font-size: 18.5px">
+        <li><code>diagnose_tool</code> for any tool address</li>
+        <li><code>diagnose_listing</code> for a Wellknown listing, compared with Wellknown's own last checks</li>
+        <li><code>find_working_replacement</code> for a tool that answered a hello a moment ago</li>
+        <li><code>census_summary</code> for the totals</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>Casefile</span><span>6</span></div>
+</section>
+
+<section class="slide">
+  <h2>How we know it is right</h2>
+  <table>
+    <tr><td>Known faults</td><td>22 public addresses broken in one known way. Exact cause named in 22 of 22. The first run got 20 of 22; the two misses are named in the README.</td></tr>
+    <tr><td>Healthy controls</td><td>0 false alarms in 16 well-known tools.</td></tr>
+    <tr><td>A plain health check, same faults</td><td>Right kind of cause in 18 of 22. It names no owner and no fix.</td></tr>
+    <tr><td>Tools the index lists as live</td><td>936 checked, 5 called down. Looking again: 1 really gone, 1 placeholder address, 3 brief blips. A retry was added for those.</td></tr>
+    <tr><td>A second look, four hours later</td><td>1,001 of 1,021 silent or erroring servers were still broken.</td></tr>
+    <tr><td>Against the index's own last check</td><td>Closed by robots.txt: the index's record says the same in 150 of 150. Broken: the same kind of failure in 110 of 131.</td></tr>
+    <tr><td>Closed, not broken</td><td>An early run read robots.txt the wrong way and contacted 773 closed tools by mistake. 742 answered. We stopped, fixed the reader, and started over.</td></tr>
+  </table>
+  <div class="foot"><span>One command replays the first three rows: python -m evals.run</span><span>7</span></div>
+</section>
+
+<section class="slide">
+  <h2>Built on the partner tech, and what it costs</h2>
+  <div class="cols">
+    <div>
+      <table>
+        <tr><td>Wellknown</td><td>The index is the data. Each listing's own check history is the answer sheet. Search finds the replacements.</td></tr>
+        <tr><td>BoxLite</td><td>Hosts the page, the API, the MCP endpoint and a lab of 20 tools broken on purpose.</td></tr>
+        <tr><td>Sandcovery</td><td>Not used. Its terms do not allow probing other people's systems, and probing is what Casefile does.</td></tr>
+      </table>
+    </div>
+    <div>
+      <ul class="plain">
+        <li>One check takes about 2 seconds. No model calls, no paid APIs.</li>
+        <li>The full run: 15,814 addresses in about 30 minutes from one machine.</li>
+        <li>Read-only. One robots.txt request per host, then at most one hello per tool, never more than 25 to one host.</li>
+        <li>Who would use it: an agent that should stop retrying, a tool author asking why they are listed as down, a registry that wants a cause next to each red label.</li>
+        <li>Limit: it sees a tool from the outside, from one place, on one day.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>Built during Agent Stack 48, December 11 to 13, 2026. MIT licence.</span><span>8</span></div>
+</section>
+
+<script>
+(function () {
+  var w = document.getElementById("waffle"), cells = [["c", 131], ["b", 61], ["a", 8]];
+  cells.forEach(function (p) { for (var i = 0; i < p[1]; i++) { var el = document.createElement("i"); el.className = p[0]; w.appendChild(el); } });
+})();
+</script>
+</body>
+</html>
