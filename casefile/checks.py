@@ -117,20 +117,22 @@ async def resolve_addresses(host: str) -> tuple[list[str], list[str], list[str]]
     return [x for x in v4 if is_public_ip(x)], [x for x in v6 if is_public_ip(x)], bad
 
 
-async def here_for(other: Target) -> bool:
-    """Does this copy contact any address of a host that a redirect named?
+async def here_for(other: Target) -> str:
+    """Can this copy contact a host that a redirect named? Asked before the host is marked, logged
+    or counted as checked, so that a host nothing is sent to never shows up as checked.
 
-    False when the host has addresses and this copy leaves all of them alone (IPv6 while that is
-    off, or a network it stays out of). Then the redirect is not followed, and the host is neither
-    logged nor counted as checked. True otherwise, also for a name with no address at all: that is
-    for the caller to find and report.
+    ""          yes, it has an address this copy contacts
+    "none"      it has no public address at all: the redirect is dead
+    "not_here"  it has addresses, and this copy leaves all of them alone (IPv6 while that is off,
+                or a network it stays out of): not checked, and no fault of the tool
     """
     if other.is_ip:
-        return True                                  # parse_target has already refused such a literal
+        return ""                                    # parse_target has already refused such a literal
     v4, v6, _bad = await resolve_addresses(other.host)
     if not (v4 or v6):
-        return True
-    return any(not stays_out_of(a) for a in v4 + (v6 if netio.family_available(6) else []))
+        return "none"
+    usable = [a for a in v4 + (v6 if netio.family_available(6) else []) if not stays_out_of(a)]
+    return "" if usable else "not_here"
 
 
 async def check_dns(host: str) -> dict:
@@ -1076,7 +1078,12 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
             if OFF_LIMITS(nxt):
                 code, sentence = "redirect_dead", "It redirects to this checker's own address, which we do not follow."
                 break
-            if nxt.host != cur.host and not await here_for(nxt):
+            reach = await here_for(nxt) if nxt.host != cur.host else ""
+            if reach == "none":
+                code, sentence = "redirect_dead", f"It redirects to {quoted(nxt.host, 120)}, which has no public address."
+                evidence.append(ev("redirect check", sentence))
+                break
+            if reach == "not_here":
                 code = "redirect_not_here"
                 sentence = (f"It redirects to {quoted(nxt.host, 120)}, and this copy of the checker does not contact "
                             "any address of that host (IPv6, or a network it stays out of).")
@@ -1179,9 +1186,7 @@ async def _fetch_robots_once(target: Target, ip: str | None) -> "netio.HttpResul
                 addr = cur.host
             else:
                 v4, v6, _bad = await resolve_addresses(cur.host)
-                ips = v4 + (v6 if netio.family_available(6) else [])
-                if cur.host != target.host:         # a host a redirect named: leave out what this copy leaves alone
-                    ips = [a for a in ips if not stays_out_of(a)]
+                ips = [a for a in v4 + (v6 if netio.family_available(6) else []) if not stays_out_of(a)]
                 if not ips:
                     break
                 addr = ips[0]
@@ -1196,14 +1201,18 @@ async def _fetch_robots_once(target: Target, ip: str | None) -> "netio.HttpResul
             #   we cannot tell   -> "unread": rules we cannot read mean we stay out (they may say "Disallow: /")
             try:
                 nxt = redirect_target(urljoin(cur.url, path), loc)
+            except NotHere:                         # this copy's own limit, not something the owner did wrong
+                r.unfollowed, r.unfollowed_why = netio.clean(loc, 200), "not_here"
+                break
             except TargetError:
                 r.unfollowed, r.unfollowed_why = netio.clean(loc, 200), "unread"
                 break
             if OFF_LIMITS(nxt):
                 r.unfollowed, r.unfollowed_why = netio.clean(nxt.url, 200), "unread"
                 break
-            if nxt.host != cur.host and not await here_for(nxt):   # rules on a host this copy leaves alone cannot be read
-                r.unfollowed, r.unfollowed_why = netio.clean(nxt.url, 200), "unread"
+            reach = await here_for(nxt) if nxt.host != cur.host else ""
+            if reach:                               # rules on a host with no address, or one this copy leaves alone, cannot be read
+                r.unfollowed, r.unfollowed_why = netio.clean(nxt.url, 200), "not_here" if reach == "not_here" else "unread"
                 break
             if nxt.host != cur.host and VISIT(nxt):             # that host had its check a moment ago, or this check went far enough
                 r.unfollowed, r.unfollowed_why = netio.clean(nxt.url, 200), "later"
@@ -1230,7 +1239,7 @@ async def _may_fetch(page: Target) -> str:
         addr = page.host
     else:
         v4, v6, _bad = await resolve_addresses(page.host)
-        ips = v4 + (v6 if netio.family_available(6) else [])
+        ips = [a for a in v4 + (v6 if netio.family_available(6) else []) if not stays_out_of(a)]
         if not ips:
             return "unknown"
         addr = ips[0]
@@ -1261,6 +1270,12 @@ def judge_robots(target: Target, r: "netio.HttpResult | None") -> dict:
                       [ev(src, f"HTTP {r.status}, redirect to {quoted(r.unfollowed, 200)} "
                                "(not fetched: that site's own robots.txt closes the page)", r.at)],
                       "", {"state": "allow", "status": r.status, "wk_allowed": True})
+    if r.unfollowed and r.unfollowed_why == "not_here":
+        return result("robots", "unknown",
+                      "robots.txt redirects to an address this copy of the checker does not contact (plain http, IPv6, "
+                      "or a network it stays out of). The rules were not read, so we stay out.",
+                      [ev(src, f"HTTP {r.status}, redirect to {quoted(r.unfollowed, 200)} (not followed by this copy)", r.at)],
+                      "", {"state": "not_here", "status": r.status})
     if r.unfollowed and r.unfollowed_why == "later":
         return result("robots", "unknown",
                       "robots.txt redirects to another host, and this checker did not go there this time: it contacts "
@@ -1305,6 +1320,13 @@ def rules_unread(final: str) -> dict:
     return result(final, "skip",
                   "Not contacted: its robots.txt redirects to a page a checker may not fetch, so the rules cannot be read and we stay out.",
                   [], "the tool's owner (robots.txt)", {"code": "robots_elsewhere", "status": None, "hops": []})
+
+
+def rules_not_here(final: str) -> dict:
+    return result(final, "skip",
+                  "Not contacted: its robots.txt redirects to an address this copy of the checker does not contact. "
+                  "The rules were not read, so we stay out.",
+                  [], "", {"code": "redirect_not_here", "status": None, "hops": []})
 
 
 def rules_later(final: str) -> dict:

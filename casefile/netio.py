@@ -265,6 +265,7 @@ class HttpResult:
     at: str = ""
     unfollowed: str = ""        # a redirect we were sent but did not follow (robots.txt only)
     unfollowed_why: str = ""    # "barred": that site's robots.txt closes the page to robots. "unread": we could not tell.
+                                # "later": the hosted rule said not now. "not_here": this copy leaves that address alone.
 
 
 # Bounded on purpose: these run on bytes a stranger's server chose, on the one event loop.

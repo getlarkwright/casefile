@@ -155,7 +155,7 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
         rd = checks.judge_robots(t, rr)["data"]
         if rd["state"] == "disallow":
             return f"That address is closed to checkers by its robots.txt ('{rd['rule']}'), so we stopped there."
-        if rd["state"] in ("error", "unreachable", "elsewhere", "later"):
+        if rd["state"] in ("error", "unreachable", "elsewhere", "later", "not_here"):
             return "Its robots.txt could not be read, so we must assume we are not allowed, and we stopped there."
         return ""
 
@@ -191,6 +191,8 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
             L[final] = checks.rules_unread(final)
         elif state == "later":
             L[final] = checks.rules_later(final)
+        elif state == "not_here":
+            L[final] = checks.rules_not_here(final)
         elif hello_budget is not None and not hello_budget(target.host):
             L[final] = checks.result(final, "skip", "Not contacted: this run's limit of requests to one host was reached.",
                                      [], "", {"code": "capped", "status": None, "hops": []})
@@ -203,8 +205,8 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
         for name in ("routing", "connect", "tls", final):
             L[name] = _skip(name, why)
         if not dns_dead and addresses:                  # it has addresses, and this copy contacts none of them
-            L[final] = checks.result(final, "skip", "Not checked: the name has only IPv6 addresses, and this copy "
-                                     "of the checker does not use IPv6.", [], "", {"code": "not_here", "status": None, "hops": []})
+            L[final] = checks.result(final, "skip", "The name has only IPv6 addresses, and this copy of the checker "
+                                     "does not use IPv6.", [], "", {"code": "not_here", "status": None, "hops": []})
     elif fast:
         await ask_then_request(usable[0])
         fd = L[final].get("data", {})
@@ -252,7 +254,8 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
         providers = checks.providers_from(dns_data, L[final].get("data", {}).get("provider", ""))
         extra = [checks.check_provider_status(providers)]
         ask_for = regions_path(L, target)
-        kept_out = ask_for is None
+        not_here = L[final].get("data", {}).get("code") == "not_here"       # we tried nothing, so no one else is asked to
+        kept_out = ask_for is None or not_here
         run_regions = include_regions and not target.is_ip and not dns_dead and not kept_out
         if run_regions:
             extra.append(checks.check_regions(target, ask_for))
@@ -262,6 +265,7 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
             L["regions"] = done[1] if isinstance(done[1], dict) else checks.result("regions", "unknown", "Region check failed.", [])
         else:
             why = "not requested" if not include_regions else "not useful when the name itself does not resolve" if dns_dead \
+                else "this copy of the checker does not contact this name, so no other region was asked either" if not_here \
                 else "robots.txt did not let this checker in, so no other region was asked either" if kept_out else "needs a host name"
             L["regions"] = _skip("regions", f"Skipped ({why}).")
 

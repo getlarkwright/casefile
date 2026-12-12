@@ -229,7 +229,11 @@ def test_redirect_to_a_closed_host_is_not_followed(monkeypatch):
             return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=301,
                                     headers={"location": "https://new.example.net/mcp"}, at="t")
         raise AssertionError("contacted a host that robots.txt closes")
+
+    async def resolve(host):
+        return ["93.184.216.35"], [], []
     monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
 
     asked = []
 
@@ -507,8 +511,9 @@ def no_room(*_a, **_k):
     raise OSError(errno.EMFILE, "Too many open files")
 
 
-def test_each_low_level_step_refuses_to_turn_it_into_evidence(monkeypatch):
+def test_each_low_level_step_refuses_to_turn_it_into_evidence(monkeypatch, no_real_dns):
     import dns.asyncquery
+    monkeypatch.setattr(netio, "dns_query", no_real_dns)        # the real function, on top of a socket layer that fails
     monkeypatch.setattr(asyncio, "open_connection", no_room)
     monkeypatch.setattr(dns.asyncquery, "udp_with_fallback", no_room)
     with pytest.raises(netio.LocalTrouble):
@@ -532,12 +537,13 @@ def test_a_real_network_failure_is_still_evidence(monkeypatch):
     assert r.error_kind == "network" and r.status is None
 
 
-def test_a_check_with_no_sockets_left_gives_no_verdict(monkeypatch):
+def test_a_check_with_no_sockets_left_gives_no_verdict(monkeypatch, no_real_dns):
     """Every new socket fails with "too many open files". Before the fix this case came back as
     DOWN, dns_servfail, high confidence. Now the check stops and says nothing about the tool."""
     import socket
     from casefile import triage
     real = socket.socket
+    monkeypatch.setattr(netio, "dns_query", no_real_dns)        # the real function: no socket can open under it
 
     class NoRoom(real):
         def __init__(self, *a, **k):
@@ -687,6 +693,11 @@ def test_a_redirect_to_nowhere_we_would_go_is_refused(location):
         checks.redirect_target("https://tool.example.com/mcp", location)
 
 
+def triage_regions_path_for(state):
+    from casefile import triage
+    return triage.regions_path({"robots": {"data": {"state": state}}}, guard.parse_target("https://tool.example.com/mcp"))
+
+
 def hello_through(monkeypatch, start, location, addresses=None):
     """A tool whose first answer is a redirect with this Location. Everything else says hello back.
     `addresses` gives a host its own (v4, v6) answer; every other host has one public IPv4 address."""
@@ -702,6 +713,7 @@ def hello_through(monkeypatch, start, location, addresses=None):
 
     async def fake_request(host, ip, scheme, path, **kw):
         method = kw.get("method", "GET")
+        guard.require_public(ip)                    # as the real function does: no request to an address we stay out of
         calls.append(f"{method} {host}{path}")
         if path == "/robots.txt":
             return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=404, at="t")
@@ -864,7 +876,10 @@ def test_a_robots_redirect_to_a_host_this_copy_leaves_alone_is_not_followed_or_l
     target = guard.parse_target("https://tool.example.com/mcp")
     r = asyncio.run(checks._fetch_robots_once(target, "93.184.216.34"))
     assert calls == ["tool.example.com/robots.txt"] and asked == []
-    assert checks.judge_robots(target, r)["data"]["state"] == "elsewhere"               # rules we cannot read: stay out
+    judged = checks.judge_robots(target, r)
+    assert judged["data"]["state"] == "not_here" and judged["owner"] == ""              # rules not read: stay out, and nobody is blamed
+    assert checks.rules_not_here("mcp")["data"]["code"] == "redirect_not_here"
+    assert triage_regions_path_for("not_here") is None                                  # and no probe is sent in our place
 
 
 def test_a_tool_whose_robots_txt_sits_on_a_host_we_may_not_visit_now_is_not_checked(monkeypatch):
@@ -941,7 +956,8 @@ def test_one_ipv6_address_added_by_hand_does_not_bring_ipv6_back():
 
 
 @pytest.mark.parametrize("typed", ["https://[2001:4860:4860::8888%1]/mcp", "https://[2001:4860:4860::8888%25eth0]/mcp",
-                                   "https://[2001:4860:4860::8888%2]:443/mcp", "https://tool.example.com%2e/mcp"])
+                                   "https://[2001:4860:4860::8888%2]:443/mcp", "https://tool.example.com%2e/mcp",
+                                   "https://%65xample.org/mcp"])
 def test_an_address_with_a_zone_id_is_refused(monkeypatch, typed):
     """Round 6: [addr%1], [addr%2] ... were four hosts for the rules and one address for the network."""
     monkeypatch.setattr(guard, "NO_IPV6", False)
@@ -972,11 +988,84 @@ def test_a_redirect_this_copy_will_not_follow_is_not_called_down(monkeypatch, se
 
 
 def test_a_redirect_to_a_host_with_one_address_we_do_contact_is_followed_there(monkeypatch):
+    """Round 7: with the stay-out address listed first, the robots.txt read of that host went to it and the
+    whole check was refused. The helper's fake request refuses a stay-out address, as the real one does."""
     monkeypatch.setattr(guard, "STAY_OUT", guard.load_stay_out("8.8.8.0/24", ""))
     monkeypatch.setattr(checks, "VISIT", lambda target: "")
     calls, case = hello_through(monkeypatch, "https://tool.example.com/mcp", "https://other.example.net/mcp",
                                 addresses={"other.example.net": (["8.8.8.8", "93.184.216.99"], [])})
     assert case["cause"]["code"] == "moved" and "POST other.example.net/mcp" in calls
+    assert "GET other.example.net/robots.txt" in calls
+
+
+def test_a_page_on_a_host_with_a_stay_out_address_first_is_asked_at_its_other_address(monkeypatch):
+    asked_at = []
+
+    async def fake_request(host, ip, scheme, path, **kw):
+        guard.require_public(ip)
+        asked_at.append(ip)
+        return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=404, at="t")
+
+    async def resolve(host):
+        return ["8.8.8.8", "93.184.216.99"], [], []
+    monkeypatch.setattr(guard, "STAY_OUT", guard.load_stay_out("8.8.8.0/24", ""))
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    page = guard.parse_target("https://docs.example.net/rules")
+    assert asyncio.run(checks._may_fetch(page)) == "yes" and asked_at == ["93.184.216.99"]
+
+
+@pytest.mark.parametrize("location", ["http://localhost/mcp", "http://10.0.0.5/mcp", "http://[::1]/mcp", "http://printer.local/mcp"])
+def test_a_redirect_to_a_dead_address_is_dead_whatever_this_copy_checks(monkeypatch, location):
+    """Round 7: under https-only these read "not checked, a copy you run yourself can follow the redirect"."""
+    monkeypatch.setattr(guard, "HTTPS_ONLY", True)
+    with pytest.raises(TargetError) as refused:
+        guard.parse_target(location)
+    assert not isinstance(refused.value, guard.NotHere)
+    with pytest.raises(guard.NotHere):
+        guard.parse_target("http://tool.example.com/mcp")       # a real address over plain http is this copy's own limit
+    calls, case = hello_through(monkeypatch, "https://tool.example.com/mcp", location)
+    assert case["cause"]["code"] == "redirect_dead" and case["verdict"] == "down"
+
+
+def test_a_redirect_to_a_name_with_no_public_address_is_dead_and_not_logged(monkeypatch):
+    """Round 7 (older fault): it read "moved, closed by robots.txt", told the agent to use the new address,
+    and the host was logged and counted as checked."""
+    asked = []
+    monkeypatch.setattr(checks, "VISIT", lambda target: asked.append(target.host) or "")
+    calls, case = hello_through(monkeypatch, "https://tool.example.com/mcp", "https://gone.example.net/mcp",
+                                addresses={"gone.example.net": ([], [])})
+    assert case["cause"]["code"] == "redirect_dead" and case["verdict"] == "down"
+    assert case["cause"]["agent_action"] != "use_new_address" and asked == []
+    assert all(c.split(" ", 1)[1].startswith("tool.example.com/") for c in calls), calls
+
+
+def test_no_other_region_is_asked_about_a_name_this_copy_does_not_contact(monkeypatch):
+    """Round 7: for a name with only IPv6 addresses nothing was tried here, yet five probes were sent in our place."""
+    from casefile import triage
+    monkeypatch.setattr(guard, "NO_IPV6", True)
+    probes = []
+
+    async def registration(host):
+        return checks.result("registration", "ok", "registered", [])
+
+    async def dns(host):
+        return checks.result("dns", "ok", "resolves", [], "", {"addresses_v4": [], "addresses_v6": ["2001:4860:4860::8888"], "resolvers": {}})
+
+    async def provider(providers):
+        return checks.result("provider", "ok", "no incident", [])
+
+    async def regions(target, path=""):
+        probes.append(path)
+        return checks.result("regions", "ok", "reachable", [])
+    monkeypatch.setattr(checks, "check_registration", registration)
+    monkeypatch.setattr(checks, "check_dns", dns)
+    monkeypatch.setattr(checks, "check_provider_status", provider)
+    monkeypatch.setattr(checks, "check_regions", regions)
+    case = asyncio.run(triage.investigate("https://v6only.example.com/mcp", include_regions=True, mode="mcp", fast=False))
+    assert probes == [] and case["cause"]["code"] == "not_here"
+    assert "was not checked. The name has only IPv6 addresses" in case["summary"]
+    assert any(l["layer"] == "regions" and "does not contact this name" in l["headline"] for l in case["layers"])
 
 
 def test_the_probes_in_other_regions_ask_for_the_path_they_are_given(monkeypatch):

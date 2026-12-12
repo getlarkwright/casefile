@@ -161,7 +161,7 @@ def parse_target(raw: str) -> Target:
     if userinfo:
         raise TargetError("targets with a username or password are not allowed")
     if "%" in hostname:                             # [2001:db8::1%1], %2, ...: one address, endless spellings
-        raise TargetError("addresses with a zone id are not checked")
+        raise TargetError("host names with a percent sign are not checked")
     try:
         port = parts.port
     except ValueError as exc:
@@ -170,8 +170,9 @@ def parse_target(raw: str) -> Target:
         raise TargetError("only ports 80 and 443 are checked")
     if port is not None and (port == 80) != (scheme == "http"):
         scheme = "http" if port == 80 else "https"
-    if HTTPS_ONLY and scheme == "http":
-        raise NotHere("only https addresses are checked here")
+    # Plain http where only https is checked is this copy's own limit. It is said last, after the host
+    # has passed every other test: http://localhost/ is a dead address, not one "this copy leaves alone".
+    plain_http = HTTPS_ONLY and scheme == "http"
 
     host = hostname.rstrip(".")
     if not host:
@@ -199,6 +200,8 @@ def parse_target(raw: str) -> Target:
             raise NotHere("IPv6 addresses are not checked here")
         if stays_out_of(str(literal)):
             raise NotHere("that address is on a network this checker stays out of")
+        if plain_http:
+            raise NotHere("only https addresses are checked here")
         return Target(host=str(literal), is_ip=True, scheme=scheme, path=path, original=raw)
 
     try:
@@ -212,6 +215,8 @@ def parse_target(raw: str) -> Target:
         raise TargetError("host name is not valid")
     if host == "localhost" or any(host.endswith(s) or host == s[1:] for s in _BLOCKED_SUFFIXES):
         raise TargetError("private or reserved names are not checked")
+    if plain_http:
+        raise NotHere("only https addresses are checked here")
     return Target(host=host, is_ip=False, scheme=scheme, path=path, original=raw)
 
 

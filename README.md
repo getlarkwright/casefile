@@ -82,7 +82,7 @@ Run it yourself:
 ```
 uv sync
 uv run python -m casefile.server        # http://127.0.0.1:8080
-uv run pytest                           # 285 offline tests
+uv run pytest                           # 293 offline tests
 uv run python -m evals.run              # the replayable evaluation (needs internet)
 ```
 
@@ -310,6 +310,20 @@ one settings trap and five smaller gaps. All six are fixed and tested:
   are refused.
 - A name with only IPv6 addresses ended in "couldn't reach a clear verdict". It now says that it
   was not checked, and why.
+
+A seventh, short pass read those six fixes. Nothing reached an address it should not. Five fixes
+were right as they stood and two needed a follow-up, done and tested:
+
+- "Not checked" had become too generous: a redirect to `http://localhost/` read as "this copy
+  does not follow it" where the truth is "dead". The https-only rule is now judged last, after
+  the address has passed every other test.
+- A redirect to a host with one address on a stay-out network and one outside it could still end
+  in a refusal of the whole check. The stay-out address is now left out wherever an address is
+  picked.
+- Older than these passes: a redirect to a name with no public address read as "moved". It is
+  "dead" now, and such a host is not logged as checked.
+
+The tests can no longer ask real DNS: a test that does fails.
 
 Still open, on purpose:
 
