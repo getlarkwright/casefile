@@ -61,7 +61,7 @@ Run it yourself:
 ```
 uv sync
 uv run python -m casefile.server        # http://127.0.0.1:8080
-uv run pytest                           # 56 offline tests
+uv run pytest                           # 113 offline tests
 uv run python -m evals.run              # the replayable evaluation (needs internet)
 ```
 
@@ -71,7 +71,7 @@ Seven checks, in the order a request travels. The first one that fails is the ca
 checks after it are not blamed for it.
 
 1. **Domain registration** (RDAP): is the name still registered, or on hold?
-2. **DNS** (three public resolvers, DNSSEC, the zone's own name servers)
+2. **DNS** (three public resolvers and DNSSEC; a command-line run can also ask the zone's own name servers)
 3. **Routing** (is the address announced on the internet at all)
 4. **Connection** (TCP on port 443)
 5. **Certificate** (expired, wrong name, untrusted, or no site for this name)
@@ -89,7 +89,7 @@ Everything here can be re-run. The misses are named.
 
 | Test | Result |
 |---|---|
-| **Known faults.** 22 public addresses broken in one known way (expired certificate, broken DNSSEC, unregistered domain, deleted app on six platforms, closed tunnels, and so on). The answer is written down in `evals/answer_key.json` before Casefile runs. | Exact cause named in **22 of 22**. On the first run it was 20 of 22: it missed the GitHub Pages and Netlify "no site here" pages. I added those two and it passes now. |
+| **Known faults.** 22 public addresses broken in one known way (expired certificate, broken DNSSEC, unregistered domain, deleted app on six platforms, closed tunnels, and so on). The answer is written down in `evals/answer_key.json` before Casefile runs. | Exact cause named in **22 of 22**. On the first run it was 20 of 22: it missed the GitHub Pages and Netlify "no site here" pages. I added those two. A later replay got 21: the expired-certificate test host was slow, a follow-up probe timed out, and Casefile said "handshake fails" where it should have said "expired". Now the error the request itself hit wins over a probe that only timed out. |
 | **Fault lab.** 20 more faults planted in Casefile's own server (`/lab/...`): hangs, crashes, a paywall, a moved tool, a tool closed by robots.txt. | 16 of them are checked offline in the unit tests. All 20 join the live replay with `python -m evals.run --lab <address>`. |
 | **Healthy controls.** 16 well-known tools that work (GitHub, Notion, Stripe, Hugging Face and others). | **0 false alarms.** |
 | **Baseline: a plain health check** on the same 22 faults (one request, 2xx means up). | Right about up or down in 21, right kind of cause in 18, and it names no owner and no fix. It called a broken-DNSSEC domain healthy. |
@@ -126,8 +126,9 @@ which the index counts as a failed check.
 - **Money:** no model calls, no paid APIs. The only cost is one small box to host the page.
 - **One check:** about 2 seconds (median 1.8 s, 9 in 10 under 3.6 s). A dead name is answered in 0.3 s.
 - **The full census:** 15,814 addresses in about 30 minutes from one machine.
-- **Load on other people's servers:** one robots.txt request per host, then at most one hello per
-  tool address, one at a time per host, never more than 25 hellos to one host.
+- **Load on other people's servers:** one robots.txt request per host, then one hello per tool
+  address. If the hello is refused it tries the older transport once, and if the server stays silent
+  it tries once more. One request at a time per host, and never more than 25 tool addresses on one host.
 
 Who would use it: an agent that needs to stop retrying a dead tool; a tool author asking why their
 tool is listed as unavailable; a registry that wants a cause and an owner next to each red label.
@@ -139,6 +140,9 @@ tool is listed as unavailable; a registry that wants a cause and an owner next t
 - It never contacts an address that robots.txt closes. For those it can say the server is up, not
   that the tool works.
 - Public addresses on ports 80 and 443 only. It does not log in anywhere.
+- In the census, 64 checks (0.4%) followed a redirect to a different host and said hello there without
+  first reading that host's robots.txt. The review below caught it. It is fixed, and I did not re-run
+  those 64, so their results stand as first recorded.
 - The totals are one run (Dec 11, 2026, 7:30 PM to midnight Eastern). Tools come back and tools die.
 - 253 addresses were not checked (odd ports, or more than 25 tools on one host).
 - 416 broken tools sit on names an outsider could register or claim, and so receive the calls agents
@@ -150,9 +154,25 @@ tool is listed as unavailable; a registry that wants a cause and an owner next t
 Strangers type addresses into this, so every address goes through `casefile/guard.py`: public names
 and public IP addresses only, ports 80 and 443 only, and every connection is pinned to an address
 that was checked first, so a DNS answer cannot steer it into a private network. Redirects are
-checked again at every hop. There are per-caller and whole-server rate limits, a cap on checks
-running at once, and a two-minute cache. An independent security review was done before the page
-went public.
+checked again at every hop.
+
+Before the page went public, a second reviewer that had not seen my reasoning read all the code and
+attacked it. It confirmed the guard held, and it found real problems. Each one is fixed and has a
+test (`tests/test_hardening.py`, `tests/test_server.py`):
+
+| Found | Now |
+|---|---|
+| A 412-byte reply could freeze the whole server for ten seconds (a slow text pattern run on a compressed body). | The patterns are bounded and the body is capped. The same reply costs under a millisecond. |
+| One caller could hold every slot by naming slow targets, and junk requests used up everyone's limit. | A caller is charged only for a valid address that is not in the cache, holds two running checks at most, and every check has a time budget. The MCP endpoint has the same per-caller limits. |
+| IPv6 addresses that carry a private IPv4 address inside (NAT64 and similar) passed the guard. | Refused. |
+| robots.txt was obeyed at the first address but not after a redirect to another host, and `/%6dcp` slipped past `Disallow: /mcp`. | The new host's robots.txt is read and obeyed, and paths are compared the way RFC 9309 says. |
+| Words chosen by a checked server could reach an agent looking like Casefile's own. | They are cut to one short line, put inside quotes, and every result says they are data, not instructions. |
+| The hosted checker would ask a domain's own name servers, so a caller could aim a DNS question at any address. | The hosted page asks three public resolvers only. |
+| An odd reply or address could end in a bare server error. | Every failure is a plain message, never a stack trace. |
+
+Still open, on purpose: the limits are per caller address, so many addresses together can still
+fill the queue (the page then says "busy"); and the page's styles are inline, so only its script is
+locked down by hash.
 
 ## Built during the hackathon
 

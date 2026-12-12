@@ -37,7 +37,7 @@ SITE_STEPS = {
     "http": ["Look at the web server and application logs for the time in this case file.",
              "If a CDN is in front, check the origin server it forwards to."],
 }
-METHOD = ("Read-only checks from outside: registry RDAP, public DNS resolvers plus the domain's own name servers, "
+METHOD = ("Read-only checks from outside: registry RDAP, public DNS resolvers, "
           "RIPEstat routing data, a TCP connect, a TLS handshake, and one request (an MCP `initialize` hello, or a page "
           "load). No tool is listed or called, and nothing is changed on the target. No AI model takes part in the verdict.")
 
@@ -114,9 +114,21 @@ async def investigate(raw_target: str, include_regions: bool = True, mode: str =
              ([a for a in addresses if netio.ip_version(a) == 6] if netio.family_available(6) else [])
     dns_dead = L["dns"]["status"] == "fail" or L["registration"]["status"] == "fail"
 
+    rcache = cache if cache is not None else {}      # one robots.txt fetch per host, also inside a single case
+
+    async def gate(t: Target) -> str:
+        """May we contact this other address (a redirect target, the front page)? "" means yes."""
+        rr = await _memo(rcache, ("robots", t.scheme, t.host), lambda: checks.fetch_robots(t, None))
+        rd = checks.judge_robots(t, rr)["data"]
+        if rd["state"] == "disallow":
+            return f"That address is closed to checkers by its robots.txt ('{rd['rule']}'), so we stopped there."
+        if rd["state"] in ("error", "unreachable"):
+            return "Its robots.txt could not be read, so we must assume we are not allowed, and we stopped there."
+        return ""
+
     async def request(ip: str | None) -> dict:
         if mode == "mcp":
-            return await checks.check_mcp(target, ip, deep=not fast)
+            return await checks.check_mcp(target, ip, deep=not fast, gate=gate)
         return await checks.check_http(target)
 
     async def explain_connection() -> tuple[dict, dict, dict]:
@@ -134,7 +146,7 @@ async def investigate(raw_target: str, include_regions: bool = True, mode: str =
 
     async def ask_then_request(ip: str | None) -> None:
         """Ask permission first (robots.txt), then make the one real request."""
-        rr = await _memo(cache, ("robots", target.scheme, target.host), lambda: checks.fetch_robots(target, ip))
+        rr = await _memo(rcache, ("robots", target.scheme, target.host), lambda: checks.fetch_robots(target, ip))
         robots = checks.judge_robots(target, rr)
         L["robots"] = robots
         state = robots["data"]["state"]
@@ -158,6 +170,17 @@ async def investigate(raw_target: str, include_regions: bool = True, mode: str =
         fd = L[final].get("data", {})
         if fd.get("status") is None and fd.get("code") in ("hang", "refused", "network", "tls", "closed"):
             L["routing"], L["connect"], L["tls"] = await _memo(cache, ("conn", target.host, need), explain_connection)
+            if fd.get("code") == "tls" and need == 443:
+                # The request itself got as far as the TLS handshake, so the port was open a moment ago.
+                # If the follow-up probes then time out (a busy or rate-limiting host), the request's own
+                # error is first-hand evidence and the probes' silence is not.
+                vague = (L["tls"].get("data") or {}).get("error_kind") in checks.VAGUE_TLS
+                if L["connect"]["status"] == "fail":
+                    L["routing"] = _skip("routing", "Not checked: the server accepted a connection, so routing works.")
+                    L["connect"] = _implied("connect", f"The server accepted the connection on port {need} (the HTTPS handshake started).")
+                    L["tls"] = checks.tls_from_request(target.host, fd.get("error", ""))
+                elif L["tls"]["status"] == "fail" and vague:
+                    L["tls"] = checks.tls_from_request(target.host, fd.get("error", ""))
         else:
             L["routing"] = _skip("routing", "Not checked: the server answered, so routing works.")
             L["connect"] = _implied("connect", f"The server accepted the connection on port {need}.")

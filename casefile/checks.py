@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 import time
@@ -26,14 +27,41 @@ RESOLVERS = {"1.1.1.1": "Cloudflare", "8.8.8.8": "Google", "9.9.9.9": "Quad9"}
 PRIMARY = "1.1.1.1"
 
 
+# The hosted page only talks to public resolvers. A command-line run may also ask a domain's own
+# name servers (port 53, at addresses the domain itself names), which finds broken delegations.
+ASK_NAME_SERVERS = True
+
+
 def ev(source: str, observed: str, at: str | None = None) -> dict:
-    return {"source": source, "observed": observed, "at": at or netio.now_iso()}
+    # Evidence often carries words chosen by the checked server. Every piece is made one line and capped here.
+    return {"source": netio.clean(source, 200), "observed": netio.clean(observed, 400), "at": at or netio.now_iso()}
 
 
 def result(layer: str, status: str, headline: str, evidence: list[dict],
            owner: str = "", data: dict | None = None) -> dict:
-    return {"layer": layer, "status": status, "headline": headline,
-            "evidence": evidence, "owner": owner, "data": data or {}}
+    return {"layer": layer, "status": status, "headline": netio.clean(headline, 500),
+            "evidence": evidence, "owner": netio.clean(owner, 200), "data": data or {}}
+
+
+def quoted(text: object, cap: int) -> str:
+    """Someone else's words, marked as theirs: cleaned, capped, and inside quotes they cannot close."""
+    return "'" + netio.clean(text, cap).replace("'", "\u2019").replace('"', "\u201d") + "'"
+
+
+def advisory(layer: str):
+    """For checks that read other people's APIs (RDAP, RIPEstat, status pages, probes).
+    A surprise in their reply must not sink the whole case: the check says 'unknown' instead."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        async def inner(*args, **kwargs):
+            try:
+                return await fn(*args, **kwargs)
+            except TargetError:
+                raise
+            except Exception as exc:
+                return result(layer, "unknown", f"This check could not be completed ({type(exc).__name__}).", [])
+        return inner
+    return wrap
 
 
 # ------------------------------------------------------------------ DNS
@@ -45,7 +73,7 @@ async def zone_apex(host: str) -> str | None:
     CNAME target (someone else's DNS), not the zone that holds this name.
     """
     labels = host.split(".")
-    for i in range(0, max(1, len(labels) - 1)):
+    for i in range(max(0, len(labels) - 7), max(1, len(labels) - 1)):     # at most six lookups, however long the name
         name = ".".join(labels[i:])
         a = await netio.dns_query(name, "SOA", PRIMARY, checking_disabled=True)
         if a.values("SOA") and not a.values("CNAME"):
@@ -148,7 +176,7 @@ async def check_dns(host: str) -> dict:
             state = "authoritative, answers"
         auth.append({"ns": ns_name, "ip": ips[0], "state": state, "rcode": r.rcode, "ms": r.ms})
 
-    if ns_names:
+    if ns_names and ASK_NAME_SERVERS:
         await asyncio.gather(*(ask_auth(n) for n in ns_names[:4]))
         for a in sorted(auth, key=lambda x: x["ns"]):
             evidence.append(ev(f"name server {a['ns']}" + (f" ({a['ip']})" if a["ip"] else ""),
@@ -213,6 +241,7 @@ async def _rdap_base(tld: str) -> str | None:
 _reg_cache: dict[str, tuple[float, dict]] = {}
 
 
+@advisory("registration")
 async def check_registration(host: str) -> dict:
     """Registration status of the domain a host belongs to (cached for an hour per domain)."""
     labels = host.split(".")
@@ -224,6 +253,8 @@ async def check_registration(host: str) -> dict:
     res = await _check_registration(host)
     dom = (res.get("data") or {}).get("domain")
     if dom and res["status"] in ("ok", "warn", "fail"):
+        if len(_reg_cache) > 2000:
+            _reg_cache.clear()
         _reg_cache[dom] = (time.time(), res)
     return res
 
@@ -233,7 +264,11 @@ async def _check_registration(host: str) -> dict:
     candidates = [".".join(labels[-2:])]
     if len(labels) >= 3:
         candidates.append(".".join(labels[-3:]))
-    base = await _rdap_base(labels[-1])
+    try:
+        base = await _rdap_base(labels[-1])
+    except Exception as exc:
+        return result("registration", "unknown", "Couldn't read the registration record (the RDAP directory did not answer).",
+                      [ev("IANA RDAP bootstrap", f"request failed ({type(exc).__name__})")])
     if not base:
         return result("registration", "unknown", f"No public RDAP service is listed for .{labels[-1]}.",
                       [ev("IANA RDAP bootstrap", f"no RDAP server for .{labels[-1]}")])
@@ -315,6 +350,7 @@ async def _check_registration(host: str) -> dict:
 RIPE = "https://stat.ripe.net/data/{}/data.json?resource={}&sourceapp=casefile"
 
 
+@advisory("routing")
 async def check_routing(addresses: list[str], light: bool = False) -> dict:
     if not addresses:
         return result("routing", "skip", "No address to check (DNS gave none).", [])
@@ -434,9 +470,18 @@ async def check_tls(host: str, ip: str | None) -> dict:
         return result("tls", "ok", f"Valid certificate ({r.issuer}), expires in {r.days_left} days.", evidence, "", data)
     evidence = [ev(f"TLS handshake to {ip}:443 (SNI {host})", f"FAILED: {r.error}", r.at)]
     if r.error_kind not in ("expired", "hostname", "self_signed", "untrusted", "not_yet_valid", "revoked", "timeout") and any(
-            a in (r.error or "").upper() for a in ("UNRECOGNIZED_NAME", "ALERT_INTERNAL_ERROR", "ALERT_HANDSHAKE_FAILURE")):
+            a in (r.error or "").upper() for a in NO_SITE_ALERTS):
         data["error_kind"] = "no_site"
-    plain = {
+    return result("tls", "fail", _tls_words(data["error_kind"], host, r.error), evidence, TLS_OWNER, data)
+
+
+NO_SITE_ALERTS = ("UNRECOGNIZED_NAME", "ALERT_INTERNAL_ERROR", "ALERT_HANDSHAKE_FAILURE")
+TLS_OWNER = "the site operator or its CDN/hosting provider (fix or renew the certificate)"
+VAGUE_TLS = ("timeout", "network", "refused")        # the probe did not get far enough to see a certificate
+
+
+def _tls_words(kind: str, host: str, error: str) -> str:
+    return {
         "expired": "The HTTPS certificate has EXPIRED, so browsers block the site.",
         "hostname": f"The HTTPS certificate is for a different name, not {host}, so browsers block the site.",
         "self_signed": "The HTTPS certificate is self-signed, so browsers don't trust it.",
@@ -446,8 +491,24 @@ async def check_tls(host: str, ip: str | None) -> dict:
         "no_site": "The server has no HTTPS site for this name: it refuses the handshake before showing any certificate.",
         "handshake": "The TLS handshake fails (protocol or configuration error on the server).",
         "timeout": "The TLS handshake times out.",
-    }.get(data["error_kind"], f"TLS fails: {r.error}")
-    return result("tls", "fail", plain, evidence, "the site operator or its CDN/hosting provider (fix or renew the certificate)", data)
+    }.get(kind, f"TLS fails: {error}")
+
+
+def tls_from_request(host: str, error: str) -> dict:
+    """The certificate finding, read from the error the request itself hit.
+
+    Used when the separate handshake probe could not get through a moment later (a busy or
+    rate-limiting host). The request got as far as the handshake, so its error is first-hand."""
+    low = (error or "").lower()
+    if any(w in low for w in ("certificate", "hostname", "self-signed", "self signed", "issuer")):
+        kind = netio.classify_verify(error)
+    elif any(a in (error or "").upper() for a in NO_SITE_ALERTS):
+        kind = "no_site"
+    else:
+        kind = "handshake"
+    return result("tls", "fail", _tls_words(kind, host, error),
+                  [ev(f"the HTTPS request to {host} itself", f"FAILED during the TLS handshake: {error}")],
+                  TLS_OWNER, {"ok": False, "error": netio.clean(error, 200), "error_kind": kind, "from_request": True})
 
 
 # ------------------------------------------------------------------ HTTP (with re-checked redirects)
@@ -603,6 +664,7 @@ def providers_from(dns_data: dict, http_provider: str) -> list[str]:
     return found
 
 
+@advisory("provider")
 async def check_provider_status(providers: list[str]) -> dict:
     pages = [(p, STATUS_PAGES[p]) for p in providers if p in STATUS_PAGES]
     if not pages:
@@ -647,6 +709,7 @@ async def check_provider_status(providers: list[str]) -> dict:
 REGIONS = ["North America", "Europe", "Asia", "South America", "Oceania"]
 
 
+@advisory("regions")
 async def check_regions(target: Target) -> dict:
     """Ask Globalping probes on five continents to fetch the page."""
     if target.is_ip:
@@ -822,7 +885,7 @@ def _jsonrpc_from(r: "netio.HttpResult") -> dict | None:
             continue
         try:
             obj = json.loads(c)
-        except ValueError:
+        except (ValueError, RecursionError):        # 60 KB of "[" is not JSON, it is an attack on the parser
             continue
         if isinstance(obj, list) and obj:
             obj = obj[0]
@@ -859,8 +922,8 @@ def _judge_mcp(r: "netio.HttpResult") -> tuple[str, str]:
     error_obj = rpc.get("error") if rpc else None
     if isinstance(result_obj, dict) and st < 300:
         info = result_obj.get("serverInfo")
-        name = str(info.get("name", ""))[:60] if isinstance(info, dict) else ""
-        return "alive", "The MCP handshake works" + (f" (server '{name}')." if name else ".")
+        name = netio.clean(info.get("name", ""), 60) if isinstance(info, dict) else ""
+        return "alive", "The MCP handshake works" + (f" (the server calls itself {quoted(name, 60)})." if name else ".")
     if st == 401 or (st == 403 and "www-authenticate" in r.headers):
         return "alive_auth", f"The endpoint is up and asks for credentials (HTTP {st})."
     if st == 402:
@@ -868,8 +931,9 @@ def _judge_mcp(r: "netio.HttpResult") -> tuple[str, str]:
     if st == 429:
         return "alive_rate_limited", "The endpoint is up and rate-limits us (HTTP 429)."
     if error_obj is not None and st in (200, 400, 406, 415, 422):
-        msg = str(error_obj.get("message", ""))[:100] if isinstance(error_obj, dict) else str(error_obj)[:100]
-        return "alive_rpc_error", f"An MCP server answers here, with an error to our hello: {msg or 'no message'}."
+        msg = netio.clean(error_obj.get("message", "") if isinstance(error_obj, dict) else error_obj, 100)
+        return "alive_rpc_error", ("An MCP server answers here, with an error to our hello. "
+                                   + (f"Its own message, quoted: {quoted(msg, 100)}." if msg else "It gave no message."))
     if st == 403:
         if "cf-mitigated" in r.headers or "just a moment" in body or "attention required" in body or "captcha" in body:
             return "blocked", "A bot wall answers instead of the tool (HTTP 403), so automated clients are turned away."
@@ -890,7 +954,7 @@ def _judge_mcp(r: "netio.HttpResult") -> tuple[str, str]:
     if st >= 400:
         return "http_4xx", f"The server rejects the MCP hello (HTTP {st})."
     if st in (301, 302, 303, 307, 308):
-        return "redirect", f"The address redirects (HTTP {st}) to {r.headers.get('location', '?')[:120]}."
+        return "redirect", f"The address redirects (HTTP {st}) to {quoted(r.headers.get('location', '?'), 120)}."
     if "text/event-stream" in ctype:
         return "alive_stream", "The endpoint opens an event stream, as an MCP server does."
     if "text/html" in ctype or "<html" in body:
@@ -898,17 +962,21 @@ def _judge_mcp(r: "netio.HttpResult") -> tuple[str, str]:
     return "not_mcp", f"Something answers (HTTP {st}), but not with an MCP reply."
 
 
-async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True, max_redirects: int = 3) -> dict:
+async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True, max_redirects: int = 3,
+                    gate=None) -> dict:
     """Say hello to an MCP endpoint the way any client would: one `initialize` request.
 
     Read-only: no tool is listed or called. Falls back to the older SSE
     transport (a GET that opens an event stream) when the POST is not accepted.
+
+    `gate(target)` is asked before any OTHER address is contacted (a redirect target, the site's
+    front page). It returns "" when robots.txt allows it, or a sentence saying why not.
     """
     evidence: list[dict] = []
     hops: list[dict] = []
     cur = target
     code, sentence, final = "network", "Couldn't make the request.", None
-    moved = False
+    moved, moved_to = False, ""
     for _ in range(max_redirects + 1):
         addr = ip if (ip and cur.host == target.host) else None
         if addr is None:
@@ -931,7 +999,7 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
                 evidence.append(ev(f"POST {r.url} via {addr} (MCP initialize, first try)", f"FAILED: {r.error}", r.at))
                 await asyncio.sleep(2.0)
                 r = await netio.http_request_pinned(cur.host, addr, cur.scheme, cur.path, method="POST",
-                                                    headers=MCP_HEADERS, body=MCP_INIT, timeout=12.0)
+                                                    headers=MCP_HEADERS, body=MCP_INIT, timeout=8.0)
             code, sentence = _judge_mcp(r)
             evidence.append(ev(f"POST {r.url} via {addr} (MCP initialize)",
                                (f"HTTP {r.status} {r.reason}".strip() if r.status else f"FAILED: {r.error}")
@@ -962,19 +1030,25 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
             if loc.startswith("/"):
                 loc = f"{cur.scheme}://{cur.host}{loc}"
             try:
-                cur = parse_target(loc)
+                nxt = parse_target(loc)
             except TargetError as exc:
                 code, sentence = "redirect_dead", f"It redirects to an address we will not follow ({exc})."
                 break
-            moved = True
+            closed = await gate(nxt) if gate is not None else ""
+            if closed:
+                code, moved_to = "moved_closed", nxt.url
+                sentence = f"The listed address redirects to {nxt.url}. {closed}"
+                evidence.append(ev(f"robots.txt at {nxt.host}", closed))
+                break
+            cur, moved, moved_to = nxt, True, nxt.url
             continue
         break
     else:
         code, sentence = "redirect_dead", "It redirects in a loop."
 
-    data: dict = {"code": code, "hops": hops, "moved_to": cur.url if moved else "",
+    data: dict = {"code": code, "hops": hops, "moved_to": moved_to,
                   "provider": detect_provider(final.headers) if final else "",
-                  "status": final.status if final else None,
+                  "status": final.status if final else None, "error": final.error if final else "",
                   "server": final.headers.get("server", "")[:60] if final else "",
                   "body_sample": (final.body_sample or "")[:600] if final else ""}
     if final is not None:
@@ -987,16 +1061,19 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
             data["protocol_version"] = str(rpc["result"].get("protocolVersion", ""))[:20]
 
     # Is the rest of the site alive? Tells "the whole server is broken" from "only the tool is gone".
+    front = Target(host=target.host, is_ip=target.is_ip, scheme=target.scheme, path="/", original=target.original)
     if deep and final is not None and final.status and code in ("gone", "http_4xx", "not_mcp", "server_error") \
-            and target.path not in ("", "/") and hops:
+            and target.path not in ("", "/") and hops and not (gate is not None and await gate(front)):
         root = await netio.http_request_pinned(target.host, hops[0]["ip"], target.scheme, "/")
         data["site_root_status"] = root.status
         if root.status:
             evidence.append(ev(f"GET {root.url} (the site's front page)",
-                               f"HTTP {root.status}" + (f", title '{root.title}'" if root.title else ""), root.at))
+                               f"HTTP {root.status}" + (f", its title reads {quoted(root.title, 80)}" if root.title else ""), root.at))
             if root.status < 400 and code in ("gone", "not_mcp"):
                 sentence += " The site's front page still loads, so the server is fine and only the tool address is gone."
 
+    if code == "moved_closed":
+        return result("mcp", "warn", sentence, evidence, "the tool's publisher (update the listed address)", data)
     if code in ALIVE_CODES and moved:
         return result("mcp", "warn", f"The tool moved: the listed address redirects to {cur.url}, where it answers.",
                       evidence, "the tool's publisher (update the listed address)", dict(data, code="moved"))
@@ -1072,6 +1149,7 @@ def judge_robots(target: Target, r: "netio.HttpResult | None") -> dict:
         return result("robots", "ok", f"No robots.txt here (HTTP {r.status}), so checking is allowed.",
                       [ev(src, f"HTTP {r.status}", r.at)], "", {"state": "allow", "status": r.status, "wk_allowed": True})
     v = robots.check(r.body_text or "", ROBOT_TOKEN, target.path)
+    v.rule = netio.clean(v.rule, 120).replace("'", "\u2019")       # the server's own line, kept inside our quotes
     data = {"state": "allow" if v.allowed else "disallow", "status": 200, "rule": v.rule, "rule_line": v.line,
             "rule_agent": v.agent, "rule_kind": robots.kind_of(v.rule, target.path) if not v.allowed else ""}
     if not v.allowed:
@@ -1100,6 +1178,7 @@ def from_robots_failure(final: str, rr: "netio.HttpResult | None") -> dict:
     if rr.status:
         sentence += " Seen on /robots.txt; the tool address itself was not requested."
     return result(final, "fail", sentence, [], "the tool's operator",
-                  {"code": code, "status": rr.status, "hops": [{"url": rr.url, "ip": rr.ip, "status": rr.status}],
+                  {"code": code, "status": rr.status, "error": rr.error,
+                   "hops": [{"url": rr.url, "ip": rr.ip, "status": rr.status}],
                    "provider": detect_provider(rr.headers), "server": rr.headers.get("server", "")[:60],
                    "body_sample": (rr.body_sample or "")[:600]})

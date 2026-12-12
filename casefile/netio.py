@@ -148,7 +148,7 @@ def _name_of(rdn_seq) -> str:
     return parts.get("commonName") or parts.get("organizationName") or ""
 
 
-def _classify_verify(msg: str) -> str:
+def classify_verify(msg: str) -> str:
     m = msg.lower()
     if "expired" in m:
         return "expired"
@@ -177,7 +177,7 @@ async def tls_handshake(host: str, ip: str, port: int = 443) -> TlsResult:
         )
     except ssl.SSLCertVerificationError as exc:
         res.error = exc.verify_message or str(exc)
-        res.error_kind = _classify_verify(res.error)
+        res.error_kind = classify_verify(res.error)
     except ssl.SSLError as exc:
         res.error = exc.reason or str(exc)
         res.error_kind = "handshake"
@@ -228,7 +228,17 @@ class HttpResult:
     at: str = ""
 
 
-_TITLE = re.compile(rb"<title[^>]*>(.{0,200}?)</title>", re.I | re.S)
+# Bounded on purpose: these run on bytes a stranger's server chose, on the one event loop.
+_TITLE = re.compile(rb"<title[^>]{0,200}>(.{0,200}?)</title>", re.I | re.S)
+_TAG = re.compile(rb"<[^<>]{1,300}>")
+_UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+")
+
+
+def clean(text: object, cap: int) -> str:
+    """Text that someone else's server sent, made safe to pass on: one line, no control,
+    invisible or direction-changing characters, and never longer than `cap`."""
+    raw = "" if text is None else str(text)[: cap * 4 + 200]
+    return re.sub(r"\s+", " ", _UNSAFE.sub(" ", raw)).strip()[:cap]
 
 
 def _dechunk(raw: bytes) -> bytes:
@@ -298,12 +308,12 @@ async def http_request_pinned(host: str, ip: str, scheme: str, path: str, *, met
             if len(parts) < 2 or not parts[0].startswith("HTTP/"):
                 raise ValueError("not an HTTP response")
             res.status = int(parts[1])
-            res.reason = parts[2] if len(parts) > 2 else ""
+            res.reason = clean(parts[2], 60) if len(parts) > 2 else ""
             for line in lines[1:]:
                 if ":" in line:
                     k, v = line.split(":", 1)
                     k = k.strip().lower()
-                    res.headers[k] = (res.headers[k] + ", " if k in res.headers else "") + v.strip()[:300]
+                    res.headers[k] = ((res.headers[k] + ", " if k in res.headers else "") + clean(v, 300))[:600]
             ctype = res.headers.get("content-type", "").lower()
             chunked = "chunked" in res.headers.get("transfer-encoding", "").lower()
             clen = res.headers.get("content-length", "")
@@ -338,15 +348,14 @@ async def http_request_pinned(host: str, ip: str, scheme: str, path: str, *, met
             enc = res.headers.get("content-encoding", "").lower()
             if data and ("gzip" in enc or "deflate" in enc):
                 try:
-                    data = zlib.decompressobj(47).decompress(data, MAX_BODY_BYTES * 4)
+                    data = zlib.decompressobj(47).decompress(data, MAX_BODY_BYTES)
                 except zlib.error:
                     pass
             res.body_text = data[:MAX_BODY_BYTES].decode("utf-8", "replace")
-            m = _TITLE.search(data)
+            m = _TITLE.search(data[:8192])
             if m:
-                res.title = re.sub(r"\s+", " ", m.group(1).decode("utf-8", "replace")).strip()[:150]
-            text = re.sub(rb"<[^>]+>", b" ", data[:4096]).decode("utf-8", "replace")
-            res.body_sample = re.sub(r"\s+", " ", text).strip()[:700]
+                res.title = clean(m.group(1).decode("utf-8", "replace"), 150)
+            res.body_sample = clean(_TAG.sub(b" ", data[:4096]).decode("utf-8", "replace"), 700)
         finally:
             writer.close()
             try:
@@ -359,9 +368,9 @@ async def http_request_pinned(host: str, ip: str, scheme: str, path: str, *, met
     except asyncio.TimeoutError:
         res.error_kind, res.error = "timeout", f"no complete response within {timeout:.0f}s"
     except ssl.SSLCertVerificationError as exc:
-        res.error_kind, res.error = "tls", exc.verify_message or str(exc)
+        res.error_kind, res.error = "tls", clean(exc.verify_message or str(exc), 200)
     except ssl.SSLError as exc:
-        res.error_kind, res.error = "tls", exc.reason or str(exc)
+        res.error_kind, res.error = "tls", clean(exc.reason or str(exc), 200)
     except ConnectionRefusedError:
         res.error_kind, res.error = "refused", "connection refused"
     except asyncio.LimitOverrunError:
@@ -369,7 +378,7 @@ async def http_request_pinned(host: str, ip: str, scheme: str, path: str, *, met
     except asyncio.IncompleteReadError:
         res.error_kind, res.error = "closed", "server closed the connection before sending a full response"
     except (OSError, ValueError, UnicodeError) as exc:
-        res.error_kind, res.error = "network", str(exc)[:200] or type(exc).__name__
+        res.error_kind, res.error = "network", clean(exc, 200) or type(exc).__name__
     res.total_ms = int((time.monotonic() - started) * 1000)
     return res
 

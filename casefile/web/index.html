@@ -229,7 +229,7 @@ Disallow: /api/
   <ul class="limits">
     <li>It sees a tool from the outside, from one place. A fault inside the tool, behind a working hello, is invisible to it.</li>
     <li>It never contacts an address that robots.txt closes, so for those tools it can say the server is up, not that the tool works.</li>
-    <li>It checks ports 80 and 443 on public addresses only, and it does not log in anywhere.</li>
+    <li>It checks ports 80 and 443 on public addresses only, asks only public DNS resolvers, and does not log in anywhere.</li>
     <li>The totals are one run on one day. Tools come back and tools die; the page says when the run was made.</li>
     <li>Names that anyone could register or claim are counted here and never listed.</li>
   </ul>
@@ -237,7 +237,7 @@ Disallow: /api/
 
 <footer>
   <p>Listings and status labels come from the <a href="https://wellknown.network" rel="noopener">Wellknown index</a>. The diagnosis is Casefile's own.</p>
-  <p>Read-only. One robots.txt request per host, then at most one hello per tool address. No language model decides a verdict: code decides, and every claim carries the evidence it came from.</p>
+  <p>Read-only. One robots.txt request per host, then one hello per tool address. If the hello is refused it tries the older transport once, and if the server stays silent it tries once more. No language model decides a verdict: code decides, and every claim carries the evidence it came from.</p>
   <p>Built during Agent Stack 48, December 2026.</p>
 </footer>
 

@@ -44,6 +44,15 @@ class Target:
         return f"{self.scheme}://{host}{self.path}"
 
 
+# Addresses that look public but can lead somewhere private: IPv6 forms that carry an IPv4
+# address inside them (a NAT64 gateway turns 64:ff9b::a9fe:a9fe into 169.254.169.254), old
+# site-local space, and one cloud's in-house service address.
+_NOT_PUBLIC = tuple(ipaddress.ip_network(n) for n in (
+    "64:ff9b::/96", "64:ff9b:1::/48", "::/96", "::ffff:0:0:0/96", "fec0::/10", "2002::/16", "2001::/32",
+    "168.63.129.16/32",
+))
+
+
 def is_public_ip(addr: str) -> bool:
     try:
         ip = ipaddress.ip_address(addr)
@@ -51,6 +60,8 @@ def is_public_ip(addr: str) -> bool:
         return False
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
+    if any(ip.version == net.version and ip in net for net in _NOT_PUBLIC):
+        return False
     return bool(ip.is_global) and not ip.is_multicast
 
 
@@ -66,11 +77,16 @@ def parse_target(raw: str) -> Target:
 
     if "://" not in text:
         text = "https://" + text
-    parts = urlsplit(text)
-    scheme = (parts.scheme or "https").lower()
+    try:
+        parts = urlsplit(text)
+        scheme = (parts.scheme or "https").lower()
+        userinfo = bool(parts.username or parts.password)
+        hostname = parts.hostname or ""
+    except ValueError as exc:                       # "https://[::1", odd Unicode in the host, and the like
+        raise TargetError("that is not a valid address") from exc
     if scheme not in ("http", "https"):
         raise TargetError("only http and https targets are supported")
-    if parts.username or parts.password:
+    if userinfo:
         raise TargetError("targets with a username or password are not allowed")
     try:
         port = parts.port
@@ -81,7 +97,7 @@ def parse_target(raw: str) -> Target:
     if port is not None and (port == 80) != (scheme == "http"):
         scheme = "http" if port == 80 else "https"
 
-    host = (parts.hostname or "").rstrip(".")
+    host = hostname.rstrip(".")
     if not host:
         raise TargetError("no host name in target")
     path = parts.path or "/"

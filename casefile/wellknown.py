@@ -68,13 +68,19 @@ def valid_ref(ref: str) -> bool:
     return isinstance(ref, str) and bool(_REF.match(ref.strip()))
 
 
-async def get_listing(ref: str) -> dict:
-    """One listing by handle ('picale-mcp') or id ('ag_...'), trimmed to what we use."""
-    ref = (ref or "").strip()
+def normal_ref(ref: object) -> str:
+    """A handle, an id, or a listing's page address, as the bare handle or id. No network."""
+    ref = str(ref or "").strip()
     if ref.startswith(SITE + "/agents/"):
         ref = ref[len(SITE + "/agents/"):].split("/", 1)[0]
     if not valid_ref(ref):
         raise WellknownError("That does not look like a Wellknown handle or id.")
+    return ref
+
+
+async def get_listing(ref: str) -> dict:
+    """One listing by handle ('picale-mcp') or id ('ag_...'), trimmed to what we use."""
+    ref = normal_ref(ref)
     d = await _call("agent:" + ref, f"{BASE}/agents/{ref}")
     assert isinstance(d, dict)
     declared, observed = d.get("declared") or {}, d.get("observed") or {}

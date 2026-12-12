@@ -16,11 +16,44 @@ make the matcher slow.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
 
 MAX_LINES = 5000
 _TOKEN = re.compile(r"[A-Za-z_-]+")
+_PLAIN = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+_HEX = frozenset("0123456789abcdefABCDEF")
+
+
+def normalize(path: str) -> str:
+    """RFC 9309 section 2.2.2: an escaped plain character (%6D for m) compares as that character,
+    so /%6dcp cannot slip past 'Disallow: /mcp'. Other escapes compare in upper-case hex."""
+    if "%" not in path:
+        return path
+    out, i, n = [], 0, len(path)
+    while i < n:
+        c = path[i]
+        if c == "%" and i + 2 < n and path[i + 1] in _HEX and path[i + 2] in _HEX:
+            ch = chr(int(path[i + 1:i + 3], 16))
+            out.append(ch if ch in _PLAIN else "%" + path[i + 1:i + 3].upper())
+            i += 3
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _variants(path: str) -> list[str]:
+    """The path as written, and as a server that tidies paths would see it (// and /../ resolved).
+    We stay out if a rule closes either one: when in doubt, a checker does not go in."""
+    p = normalize(path)
+    bare, sep, query = p.partition("?")
+    tidy = posixpath.normpath(re.sub(r"/{2,}", "/", bare)) if bare else "/"
+    if bare.endswith("/") and tidy != "/":
+        tidy += "/"
+    tidy += sep + query
+    return [p] if tidy == p else [p, tidy]
 
 
 @dataclass
@@ -69,7 +102,7 @@ def parse(text: str) -> list[Group]:
         elif key in ("allow", "disallow"):
             last_was_agent = False
             if cur is not None and value:      # an empty Disallow restricts nothing
-                cur.rules.append(Rule(key == "allow", value[:500], n, f"{key.capitalize()}: {value}"[:120]))
+                cur.rules.append(Rule(key == "allow", normalize(value[:500]), n, f"{key.capitalize()}: {value}"[:120]))
         # Any other line (Sitemap, Crawl-delay, Content-Signal) is ignored and does not end a group.
     return groups
 
@@ -108,15 +141,21 @@ def check(text: str, agent: str, path: str) -> Verdict:
         return Verdict(True)
     if path == "/robots.txt":
         return Verdict(True, agent=applied)
-    best: Rule | None = None
-    for r in rules:
-        if matches(r.pattern, path):
-            if best is None or len(r.pattern) > len(best.pattern) or \
-                    (len(r.pattern) == len(best.pattern) and r.allow and not best.allow):
-                best = r
-    if best is None:
+    first: Rule | None = None
+    for n, p in enumerate(_variants(path)):
+        best: Rule | None = None
+        for r in rules:
+            if matches(r.pattern, p):
+                if best is None or len(r.pattern) > len(best.pattern) or \
+                        (len(r.pattern) == len(best.pattern) and r.allow and not best.allow):
+                    best = r
+        if best is not None and not best.allow:
+            return Verdict(False, best.raw, applied, best.line)
+        if n == 0:
+            first = best
+    if first is None:
         return Verdict(True, agent=applied)
-    return Verdict(best.allow, best.raw, applied, best.line)
+    return Verdict(first.allow, first.raw, applied, first.line)
 
 
 def kind_of(rule: str, path: str) -> str:
