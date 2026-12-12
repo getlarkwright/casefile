@@ -82,7 +82,7 @@ Run it yourself:
 ```
 uv sync
 uv run python -m casefile.server        # http://127.0.0.1:8080
-uv run pytest                           # 180 offline tests
+uv run pytest                           # 181 offline tests
 uv run python -m evals.run              # the replayable evaluation (needs internet)
 ```
 

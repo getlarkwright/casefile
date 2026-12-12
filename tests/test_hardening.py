@@ -650,3 +650,14 @@ def test_a_bulk_run_can_leave_name_servers_alone(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", sys.argv + ["--no-name-servers"])
     census.main()
     assert checks.ASK_NAME_SERVERS is False
+
+
+def test_https_only_refuses_plain_http_instead_of_calling_it_down(monkeypatch):
+    assert guard.parse_target("http://tool.example.com/mcp").scheme == "http"      # the default: both are checked
+    monkeypatch.setattr(guard, "HTTPS_ONLY", True)
+    for plain in ("http://tool.example.com/mcp", "tool.example.com:80/mcp", "https://tool.example.com:80/mcp"):
+        with pytest.raises(TargetError, match="only https addresses"):
+            guard.parse_target(plain)
+    assert guard.parse_target("https://tool.example.com/mcp").scheme == "https"
+    assert guard.parse_target("tool.example.com/mcp").scheme == "https"
+    assert guard.parse_target("http://tool.example.com:443/mcp").scheme == "https"  # port 443 is https whatever was typed

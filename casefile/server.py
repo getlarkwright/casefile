@@ -20,6 +20,7 @@ Settings (environment):
                         Casefile refuses to check these names itself, except under /lab/.
   CASEFILE_TRUST_PROXY  "1" when a trusted proxy in front appends the caller to X-Forwarded-For
   CASEFILE_DIRECT_NS    "1" to also ask a domain's own name servers (off on a public server)
+  CASEFILE_HTTPS_ONLY   "1" where the host lets only port 443 out: plain-http addresses are refused, not called down
   PORT                  port to listen on (default 8080)
 """
 

@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import os
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 ALLOWED_PORTS = (80, 443)
+# Where the host's firewall lets only port 443 out, a plain-http address could never be reached and
+# would look "down". With CASEFILE_HTTPS_ONLY=1 such an address is refused with a plain message instead.
+HTTPS_ONLY = os.environ.get("CASEFILE_HTTPS_ONLY", "") == "1"
 
 # Names that only make sense inside a private network.
 _BLOCKED_SUFFIXES = (
@@ -96,6 +100,8 @@ def parse_target(raw: str) -> Target:
         raise TargetError("only ports 80 and 443 are checked")
     if port is not None and (port == 80) != (scheme == "http"):
         scheme = "http" if port == 80 else "https"
+    if HTTPS_ONLY and scheme == "http":
+        raise TargetError("only https addresses are checked here")
 
     host = hostname.rstrip(".")
     if not host:
