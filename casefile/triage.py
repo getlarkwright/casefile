@@ -86,10 +86,20 @@ def connect_ports(need: int) -> tuple[int, ...]:
     return (need,) if guard.HTTPS_ONLY else (443, 80)
 
 
-def regions_allowed(L: dict) -> bool:
-    """Probes in other regions are asked only where this checker itself was let in: a robots.txt that
-    closes the address, or that could not be read, keeps them out too."""
-    return L.get("robots", {}).get("data", {}).get("state") in (None, "allow")
+def regions_path(L: dict, target: Target) -> str | None:
+    """What probes in other regions may ask for; None means they are not asked at all.
+
+    Where robots.txt let this checker in, they ask for the same address. Where robots.txt was never
+    reached (the server did not accept our connection, so there was nothing to read), they ask for
+    /robots.txt itself: that tells us whether the server answers elsewhere, and it is the one file
+    a robot may always ask for. A robots.txt that closes the address, or that could not be read
+    for another reason, keeps them out too.
+    """
+    state = L.get("robots", {}).get("data", {}).get("state")
+    if state == "allow":
+        return target.path.split("?")[0] or "/"
+    return "/robots.txt" if state is None else None
+
 
 
 async def investigate(raw_target: str, include_regions: bool = True, mode: str = "site",
@@ -192,6 +202,9 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
             else "Skipped: the name only has IPv6 addresses and this checker has no IPv6 route."
         for name in ("routing", "connect", "tls", final):
             L[name] = _skip(name, why)
+        if not dns_dead and addresses:                  # it has addresses, and this copy contacts none of them
+            L[final] = checks.result(final, "skip", "Not checked: the name has only IPv6 addresses, and this copy "
+                                     "of the checker does not use IPv6.", [], "", {"code": "not_here", "status": None, "hops": []})
     elif fast:
         await ask_then_request(usable[0])
         fd = L[final].get("data", {})
@@ -238,10 +251,11 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
     else:
         providers = checks.providers_from(dns_data, L[final].get("data", {}).get("provider", ""))
         extra = [checks.check_provider_status(providers)]
-        kept_out = not regions_allowed(L)
+        ask_for = regions_path(L, target)
+        kept_out = ask_for is None
         run_regions = include_regions and not target.is_ip and not dns_dead and not kept_out
         if run_regions:
-            extra.append(checks.check_regions(target))
+            extra.append(checks.check_regions(target, ask_for))
         done = await asyncio.gather(*extra, return_exceptions=True)
         L["provider"] = done[0] if isinstance(done[0], dict) else checks.result("provider", "unknown", "Provider status check failed.", [])
         if run_regions:

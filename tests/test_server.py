@@ -787,6 +787,27 @@ def test_a_check_is_sent_on_to_three_other_hosts_at_most_and_each_one_is_logged_
     assert server._day[1] == 4 and "hop3.example.net" not in server._last
 
 
+def test_a_redirect_starts_no_fresh_check_past_the_day_or_the_share(monkeypatch, rules, log_lines):
+    """Round 6: with a ceiling of 1 a redirecting check still counted 4."""
+    import contextvars
+    from casefile.guard import parse_target
+
+    def one_check(limit):
+        monkeypatch.setattr(server, limit, 1)
+        server._take(parse_target(f"https://start-{limit.lower()}.example.com/mcp"))
+        return server._visit(parse_target(f"https://hop-{limit.lower()}.example.net/x"))
+    why = contextvars.copy_context().run(one_check, "CALLER_DAY")
+    assert "share of today's fresh checks" in why
+    assert server._day[1] == 1 and not any("hop-" in host for host in server._last)
+
+    monkeypatch.setattr(server, "CALLER_DAY", 100000)
+    server._day[1] = 0
+    why = contextvars.copy_context().run(one_check, "DAY_CHECKS")
+    assert "starts no fresh check right now" in why
+    assert server._day[1] == 1 and not any("hop-" in host for host in server._last)
+    assert not any("a redirect led here" in line for line in log_lines)
+
+
 def test_one_caller_cannot_use_up_everyones_day(monkeypatch, rules):
     monkeypatch.setattr(server, "CALLER_DAY", 2)
     seen = fake_checks(monkeypatch)
@@ -831,6 +852,9 @@ def test_the_log_line_does_not_depend_on_how_the_server_is_started():
 def test_the_about_page_lists_everything_a_check_sends(monkeypatch):
     monkeypatch.setattr(server, "DEEP_OK", True)
     full = get("/bot", {}).text
-    assert "a connection and a certificate check on port 443" in full and "Globalping" in full and "{{" not in full
+    assert "a connection and a certificate check on ports 443 and 80" in full and "Globalping" in full and "{{" not in full
+    assert "they ask for <code>/robots.txt</code>" in full              # what the probes ask for where robots.txt was never read
+    monkeypatch.setattr(server.guard, "HTTPS_ONLY", True)
+    assert "a connection and a certificate check on port 443," in get("/bot", {}).text
     monkeypatch.setattr(server, "DEEP_OK", False)
     assert "Globalping" not in get("/bot", {}).text

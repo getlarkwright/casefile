@@ -687,8 +687,9 @@ def test_a_redirect_to_nowhere_we_would_go_is_refused(location):
         checks.redirect_target("https://tool.example.com/mcp", location)
 
 
-def hello_through(monkeypatch, start, location):
-    """A tool whose first answer is a redirect with this Location. Everything else says hello back."""
+def hello_through(monkeypatch, start, location, addresses=None):
+    """A tool whose first answer is a redirect with this Location. Everything else says hello back.
+    `addresses` gives a host its own (v4, v6) answer; every other host has one public IPv4 address."""
     from casefile import triage
     calls = []
 
@@ -696,7 +697,8 @@ def hello_through(monkeypatch, start, location):
         return checks.result("dns", "ok", "resolves", [], "", {"addresses_v4": ["93.184.216.34"], "addresses_v6": [], "resolvers": {}})
 
     async def resolve(host):
-        return ["93.184.216.34"], [], []
+        v4, v6 = (addresses or {}).get(host, (["93.184.216.34"], []))
+        return list(v4), list(v6), []
 
     async def fake_request(host, ip, scheme, path, **kw):
         method = kw.get("method", "GET")
@@ -843,6 +845,28 @@ def test_a_robots_redirect_to_a_host_we_may_not_visit_now_means_stay_out(monkeyp
     assert checks.judge_robots(target, r)["data"]["state"] == "later"                   # rules not read this time: stay out
 
 
+def test_a_robots_redirect_to_a_host_this_copy_leaves_alone_is_not_followed_or_logged(monkeypatch):
+    """Round 6: such a host was written to the log as checked, though nothing was ever sent to it."""
+    calls, asked = [], []
+
+    async def fake_request(host, ip, scheme, path, **kw):
+        calls.append(f"{host}{path}")
+        return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=301,
+                                headers={"location": "https://www.example.net/robots.txt"}, at="t")
+
+    async def resolve(host):
+        return ["8.8.8.8"], ["2001:4860:4860::8888"], []
+    monkeypatch.setattr(guard, "STAY_OUT", guard.load_stay_out("8.8.8.0/24", ""))
+    monkeypatch.setattr(guard, "NO_IPV6", True)
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    monkeypatch.setattr(checks, "VISIT", lambda target: asked.append(target.host) or "")
+    target = guard.parse_target("https://tool.example.com/mcp")
+    r = asyncio.run(checks._fetch_robots_once(target, "93.184.216.34"))
+    assert calls == ["tool.example.com/robots.txt"] and asked == []
+    assert checks.judge_robots(target, r)["data"]["state"] == "elsewhere"               # rules we cannot read: stay out
+
+
 def test_a_tool_whose_robots_txt_sits_on_a_host_we_may_not_visit_now_is_not_checked(monkeypatch):
     from casefile import triage
     calls = []
@@ -869,13 +893,16 @@ def test_a_tool_whose_robots_txt_sits_on_a_host_we_may_not_visit_now_is_not_chec
     assert "did not go there this time" in case["cause"]["label"]
 
 
-@pytest.mark.parametrize("state, allowed", [("allow", True), (None, True), ("disallow", False), ("error", False),
-                                            ("unreachable", False), ("elsewhere", False), ("later", False)])
-def test_other_regions_are_asked_only_where_robots_let_us_in(state, allowed):
+@pytest.mark.parametrize("state, asks_for", [("allow", "/mcp"), (None, "/robots.txt"), ("disallow", None), ("error", None),
+                                             ("unreachable", None), ("elsewhere", None), ("later", None)])
+def test_other_regions_are_asked_only_where_robots_let_us_in(state, asks_for):
     from casefile import triage
     layers = {"robots": {"data": {"state": state} if state else {}}}
-    assert triage.regions_allowed(layers) is allowed
-    assert triage.regions_allowed({}) is True        # robots.txt was never reached (the server does not accept connections)
+    target = guard.parse_target("https://tool.example.com/mcp?x=1")
+    assert triage.regions_path(layers, target) == asks_for
+    # robots.txt was never reached (the server does not accept connections): the probes may ask for that file, not for the tool
+    assert triage.regions_path({}, target) == "/robots.txt"
+    assert triage.regions_path({"robots": {"data": {}}}, target) == "/robots.txt"
 
 
 # ---------------------------------------------------------------- round 5 of the review
@@ -902,6 +929,82 @@ def test_one_address_has_one_spelling(monkeypatch, typed, host):
     assert target.host == host and target.is_ip
     assert target.url == ("https://[" + host + "]/mcp" if ":" in host else "https://" + host + "/mcp")
     assert checks.redirect_target("https://tool.example.com/mcp", typed).host == host       # a redirect is read the same way
+
+
+def test_one_ipv6_address_added_by_hand_does_not_bring_ipv6_back():
+    """Round 6: the server's own IPv6 address in CASEFILE_DENY_NETS switched IPv6 back on for everything else."""
+    both = guard.load_stay_out("2001:db8::1", "oracle-cloud")
+    assert guard.no_ipv6("", both) is False                     # the old test alone: an IPv6 entry exists, so IPv6 was let through
+    assert guard.has_v4_only_list("oracle-cloud") is True and guard.has_v4_only_list("") is False
+    assert guard.no_ipv6("", both, guard.has_v4_only_list("oracle-cloud")) is True
+    assert guard.no_ipv6("", guard.load_stay_out("203.0.113.0/24, 2001:db8::/32", ""), guard.has_v4_only_list("")) is False
+
+
+@pytest.mark.parametrize("typed", ["https://[2001:4860:4860::8888%1]/mcp", "https://[2001:4860:4860::8888%25eth0]/mcp",
+                                   "https://[2001:4860:4860::8888%2]:443/mcp", "https://tool.example.com%2e/mcp"])
+def test_an_address_with_a_zone_id_is_refused(monkeypatch, typed):
+    """Round 6: [addr%1], [addr%2] ... were four hosts for the rules and one address for the network."""
+    monkeypatch.setattr(guard, "NO_IPV6", False)
+    with pytest.raises(TargetError):
+        guard.parse_target(typed)
+    with pytest.raises(TargetError):
+        checks.redirect_target("https://tool.example.com/mcp", typed)
+
+
+@pytest.mark.parametrize("setting, value, location", [
+    ("HTTPS_ONLY", True, "http://tool.example.com/mcp/"),                       # plain http where only https is checked
+    ("NO_IPV6", True, "https://[2001:4860:4860::8888]/mcp"),                    # IPv6 where it is switched off
+    ("STAY_OUT", "8.8.8.0/24", "https://8.8.8.8/mcp"),                          # a typed address on a stay-out network
+    ("STAY_OUT", "8.8.8.0/24", "https://other.example.net/mcp"),                # a name whose only address is on one
+])
+def test_a_redirect_this_copy_will_not_follow_is_not_called_down(monkeypatch, setting, value, location):
+    """Round 6: such a redirect gave DOWN, "the tool's author", and told the agent to replace the tool."""
+    monkeypatch.setattr(guard, setting, guard.load_stay_out(value, "") if setting == "STAY_OUT" else value)
+    asked = []
+    monkeypatch.setattr(checks, "VISIT", lambda target: asked.append(target.host) or "")
+    calls, case = hello_through(monkeypatch, "https://tool.example.com/mcp", location,
+                                addresses={"other.example.net": (["8.8.8.8"], [])})
+    assert case["cause"]["code"] == "redirect_not_here" and case["cause"]["group"] == "not_checked"
+    assert case["verdict"] == "unknown" and "was not checked" in case["summary"]
+    assert case["cause"]["agent_action"] != "replace" and case["who_fixes_it"] == ""
+    assert all(c.split(" ", 1)[1].startswith("tool.example.com/") for c in calls), calls     # nothing went anywhere else
+    assert asked == []                                          # and the host is not marked, logged or counted as checked
+
+
+def test_a_redirect_to_a_host_with_one_address_we_do_contact_is_followed_there(monkeypatch):
+    monkeypatch.setattr(guard, "STAY_OUT", guard.load_stay_out("8.8.8.0/24", ""))
+    monkeypatch.setattr(checks, "VISIT", lambda target: "")
+    calls, case = hello_through(monkeypatch, "https://tool.example.com/mcp", "https://other.example.net/mcp",
+                                addresses={"other.example.net": (["8.8.8.8", "93.184.216.99"], [])})
+    assert case["cause"]["code"] == "moved" and "POST other.example.net/mcp" in calls
+
+
+def test_the_probes_in_other_regions_ask_for_the_path_they_are_given(monkeypatch):
+    """Round 6: where robots.txt was never read, the probes were still sent to the tool's own address."""
+    sent = []
+
+    async def fetch_json(url, method="GET", body=None, **kw):
+        sent.append(body)
+        return 500, {}
+    monkeypatch.setattr(netio, "fetch_json", fetch_json)
+    target = guard.parse_target("https://tool.example.com/mcp?x=1")
+    asyncio.run(checks.check_regions(target, "/robots.txt"))
+    asyncio.run(checks.check_regions(target))
+    assert [b["measurementOptions"]["request"] for b in sent] == [{"method": "HEAD", "path": "/robots.txt"},
+                                                                  {"method": "HEAD", "path": "/mcp"}]
+
+
+def test_a_name_with_only_ipv6_addresses_is_not_checked_and_says_so(monkeypatch):
+    """Round 6: it used to end in "Couldn't reach a clear verdict"."""
+    from casefile import triage
+    monkeypatch.setattr(guard, "NO_IPV6", True)
+
+    async def dns_fast(host):
+        return checks.result("dns", "ok", "resolves", [], "", {"addresses_v4": [], "addresses_v6": ["2001:4860:4860::8888"], "resolvers": {}})
+    monkeypatch.setattr(checks, "check_dns_fast", dns_fast)
+    case = asyncio.run(triage.investigate("https://v6only.example.com/mcp", include_regions=False, mode="mcp", fast=True))
+    assert case["verdict"] == "unknown" and case["cause"]["code"] == "not_here"
+    assert "was not checked" in case["summary"] and "IPv6" in case["summary"]
 
 
 def test_a_stay_out_list_without_ipv6_blocks_means_no_ipv6_at_all(monkeypatch):

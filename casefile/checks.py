@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from urllib.parse import urljoin
 
 from . import __version__, netio
-from .guard import Target, TargetError, is_public_ip, parse_target
+from .guard import NotHere, Target, TargetError, is_public_ip, parse_target, stays_out_of
 from . import robots
 
 RESOLVERS = {"1.1.1.1": "Cloudflare", "8.8.8.8": "Google", "9.9.9.9": "Quad9"}
@@ -115,6 +115,22 @@ async def resolve_addresses(host: str) -> tuple[list[str], list[str], list[str]]
     v6 = [x for x in a6.values("AAAA")]
     bad = [x for x in v4 + v6 if not is_public_ip(x)]
     return [x for x in v4 if is_public_ip(x)], [x for x in v6 if is_public_ip(x)], bad
+
+
+async def here_for(other: Target) -> bool:
+    """Does this copy contact any address of a host that a redirect named?
+
+    False when the host has addresses and this copy leaves all of them alone (IPv6 while that is
+    off, or a network it stays out of). Then the redirect is not followed, and the host is neither
+    logged nor counted as checked. True otherwise, also for a name with no address at all: that is
+    for the caller to find and report.
+    """
+    if other.is_ip:
+        return True                                  # parse_target has already refused such a literal
+    v4, v6, _bad = await resolve_addresses(other.host)
+    if not (v4 or v6):
+        return True
+    return any(not stays_out_of(a) for a in v4 + (v6 if netio.family_available(6) else []))
 
 
 async def check_dns(host: str) -> dict:
@@ -720,15 +736,19 @@ REGIONS = ["North America", "Europe", "Asia", "South America", "Oceania"]
 
 
 @advisory("regions")
-async def check_regions(target: Target) -> dict:
-    """Ask Globalping probes on five continents to fetch the page."""
+async def check_regions(target: Target, path: str = "") -> dict:
+    """Ask Globalping probes on five continents for one HEAD request each.
+
+    `path` is what they ask for. The caller gives "/robots.txt" where this checker could not read
+    the host's robots.txt itself: that file may always be asked for, the tool's address may not.
+    """
     if target.is_ip:
         return result("regions", "skip", "Region check needs a host name.", [])
+    asked = (path or target.path.split("?")[0])[:100] or "/"
     body = {
         "type": "http", "target": target.host, "inProgressUpdates": False,
         "locations": [{"magic": r, "limit": 1} for r in REGIONS],
-        "measurementOptions": {"protocol": target.scheme.upper(),
-                               "request": {"method": "HEAD", "path": target.path.split("?")[0][:100] or "/"}},
+        "measurementOptions": {"protocol": target.scheme.upper(), "request": {"method": "HEAD", "path": asked}},
     }
     try:
         code, created = await netio.fetch_json("https://api.globalping.io/v1/measurements", method="POST", body=body)
@@ -995,8 +1015,15 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
             else:
                 v4, v6, bad = await resolve_addresses(cur.host)
                 ips = v4 + (v6 if netio.family_available(6) else [])
+                if cur.host != target.host:         # a host the redirect named: leave out what this copy leaves alone
+                    ips = [a for a in ips if not stays_out_of(a)]
                 if not ips:
-                    code, sentence = "redirect_dead", f"It redirects to {cur.host}, which has no public address."
+                    if cur.host != target.host and (v4 or v6):
+                        code = "redirect_not_here"
+                        sentence = (f"It redirects to {quoted(cur.host, 120)}, and this copy of the checker does not contact "
+                                    "any address of that host (IPv6, or a network it stays out of).")
+                    else:
+                        code, sentence = "redirect_dead", f"It redirects to {cur.host}, which has no public address."
                     evidence.append(ev("redirect check", sentence))
                     break
                 addr = ips[0]
@@ -1039,11 +1066,20 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
             loc = r.headers.get("location", "")
             try:
                 nxt = redirect_target(cur.url, loc)
+            except NotHere as exc:                  # this copy's own settings, not a fault of the tool
+                code = "redirect_not_here"
+                sentence = f"It redirects to an address this copy of the checker does not contact ({exc})."
+                break
             except TargetError as exc:
                 code, sentence = "redirect_dead", f"It redirects to an address we will not follow ({exc})."
                 break
             if OFF_LIMITS(nxt):
                 code, sentence = "redirect_dead", "It redirects to this checker's own address, which we do not follow."
+                break
+            if nxt.host != cur.host and not await here_for(nxt):
+                code = "redirect_not_here"
+                sentence = (f"It redirects to {quoted(nxt.host, 120)}, and this copy of the checker does not contact "
+                            "any address of that host (IPv6, or a network it stays out of).")
                 break
             why_not = VISIT(nxt) if nxt.host != cur.host else ""
             if why_not:
@@ -1088,7 +1124,7 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
             if root.status < 400 and code in ("gone", "not_mcp"):
                 sentence += " The site's front page still loads, so the server is fine and only the tool address is gone."
 
-    if code == "redirect_wait":
+    if code in ("redirect_wait", "redirect_not_here"):
         return result("mcp", "skip", sentence, evidence, "", data)
     if code == "moved_closed":
         return result("mcp", "warn", sentence, evidence, "the tool's publisher (update the listed address)", data)
@@ -1144,6 +1180,8 @@ async def _fetch_robots_once(target: Target, ip: str | None) -> "netio.HttpResul
             else:
                 v4, v6, _bad = await resolve_addresses(cur.host)
                 ips = v4 + (v6 if netio.family_available(6) else [])
+                if cur.host != target.host:         # a host a redirect named: leave out what this copy leaves alone
+                    ips = [a for a in ips if not stays_out_of(a)]
                 if not ips:
                     break
                 addr = ips[0]
@@ -1162,6 +1200,9 @@ async def _fetch_robots_once(target: Target, ip: str | None) -> "netio.HttpResul
                 r.unfollowed, r.unfollowed_why = netio.clean(loc, 200), "unread"
                 break
             if OFF_LIMITS(nxt):
+                r.unfollowed, r.unfollowed_why = netio.clean(nxt.url, 200), "unread"
+                break
+            if nxt.host != cur.host and not await here_for(nxt):   # rules on a host this copy leaves alone cannot be read
                 r.unfollowed, r.unfollowed_why = netio.clean(nxt.url, 200), "unread"
                 break
             if nxt.host != cur.host and VISIT(nxt):             # that host had its check a moment ago, or this check went far enough

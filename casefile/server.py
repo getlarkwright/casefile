@@ -24,7 +24,7 @@ Settings (environment):
   CASEFILE_HOST_GAP     seconds between fresh checks of one host, whoever asks (600; 0 turns the rule off)
   CASEFILE_DAY_CHECKS   fresh checks a day for the whole server (2000); past it, stored results only
   CASEFILE_CALLER_DAY   one caller's share of those (200)
-  CASEFILE_NO_IPV6      "1" to stay on IPv4 (also the case while a stay-out list names only IPv4 blocks)
+  CASEFILE_NO_IPV6      "1" to stay on IPv4 (also the case while a named stay-out list holds only IPv4 blocks)
   CASEFILE_UNTIL        a moment in UTC, e.g. 2026-12-20T00:00:00Z; after it, stored results only
   CASEFILE_LAB_HOSTS    comma list of hosts of your own fault lab: counted by address, not by host
   CASEFILE_DENY         names of address lists to stay out of, e.g. "oracle-cloud" when hosted there
@@ -63,7 +63,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 
-from . import USER_AGENT, __version__, checks, connection_cap, lab, netio, raise_open_file_limit, robots, wellknown
+from . import USER_AGENT, __version__, checks, connection_cap, guard, lab, netio, raise_open_file_limit, robots, wellknown
 from .guard import RateLimiter, Target, TargetError, parse_target, stays_out_of
 from .triage import investigate
 
@@ -346,6 +346,10 @@ def _visit(target: Target) -> str:
         return ""
     if len(seen) > OTHER_HOSTS:
         return "This check was already sent on to three other hosts, and it goes no further"
+    if closed():                                    # a host a redirect leads to is a fresh check too
+        return "This checker starts no fresh check right now (the day's limit or its end date is reached)"
+    if _share_used():
+        return "Your share of today's fresh checks is used up"
     if target.host not in LAB_HOSTS:
         last = _last.get(target.host)
         if last is not None and last + HOST_GAP > _mono():
@@ -770,11 +774,14 @@ async def about_checker(_request: Request) -> Response:
                                  "'Disallow: /' in robots.txt.", 200)
     often = (f"A host is checked at most once every {_gap_words()}, however many people ask. In between, they get the stored result."
              if HOST_GAP else "This copy of Casefile checks when its owner asks it to.")
-    deep = ("<li>If the person asks for it, and only where robots.txt lets Casefile in: five probes of the Globalping "
-            "network, in five regions, each send one HEAD request for the address. They do not carry Casefile's name.</li>"
+    deep = ("<li>If the person asks for it: five probes of the Globalping network, in five regions, each send one HEAD "
+            "request. Where robots.txt lets Casefile in, they ask for the tool's address. Where your server did not "
+            "accept Casefile's connection at all, they ask for <code>/robots.txt</code>. Where robots.txt keeps Casefile "
+            "out, they are not asked. They do not carry Casefile's name.</li>"
             if DEEP_OK else "")
+    ports = "port 443" if guard.HTTPS_ONLY else "ports 443 and 80"
     for mark, text in (("{{ua}}", html_text.escape(USER_AGENT)), ("{{often}}", html_text.escape(often)),
-                       ("{{deep}}", deep), ("{{contact}}", _contact_line())):
+                       ("{{deep}}", deep), ("{{ports}}", ports), ("{{contact}}", _contact_line())):
         page_text = page_text.replace(mark, text)
     return HTMLResponse(page_text, headers={
         "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",

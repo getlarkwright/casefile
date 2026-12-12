@@ -82,7 +82,7 @@ Run it yourself:
 ```
 uv sync
 uv run python -m casefile.server        # http://127.0.0.1:8080
-uv run pytest                           # 271 offline tests
+uv run pytest                           # 285 offline tests
 uv run python -m evals.run              # the replayable evaluation (needs internet)
 ```
 
@@ -197,8 +197,11 @@ The hosted checker also limits what is checked, not only who asks:
 - It checks https addresses only and never touches port 80. It stays out of the address ranges of the
   cloud it runs in, and because that cloud publishes no IPv6 ranges, it does not use IPv6 at all.
 - The caller cannot shape what is sent and never gets the raw reply.
-- The other-regions test ("deep") asks an outside probe network to fetch the tool. It runs only
-  where robots.txt let Casefile itself in, and a hosted copy can switch it off (`CASEFILE_NO_DEEP`).
+- The other-regions test ("deep") asks an outside probe network for one HEAD request from each of
+  five regions. Where robots.txt let Casefile in, the probes ask for the tool's address. Where the
+  server did not accept Casefile's connection at all, they ask for `/robots.txt`. Where robots.txt
+  keeps Casefile out, they are not asked. A hosted copy can switch the test off
+  (`CASEFILE_NO_DEEP`), and the one at casefile.larkwright.com does.
 - Every request names itself: `Casefile/0.1.0` and the address of a page that says what it is. Two
   lines in robots.txt keep it out: `User-agent: Casefile` and `Disallow: /`.
 - Every fresh check writes one log line: the time, the caller's address and the address checked. The
@@ -291,14 +294,37 @@ One of the reviewer's own tests was stopped by this machine's safety check and w
 would have sent made-up hostile header and contact values to the new page. My own tests cover those
 values, which is not the same as an independent check.
 
+A sixth pass checked those fixes. Seven held, and the eighth is the open item below. It also found
+one settings trap and five smaller gaps. All six are fixed and tested:
+
+- Adding one IPv6 address by hand to the stay-out networks switched IPv6 back on for everything
+  else. The test is now made list by list.
+- A tool whose hello redirects to an address this copy leaves alone (plain http where only https is
+  checked, IPv6, a stay-out network) was called down, and the agent was told to replace it. It now
+  says "not checked". Such a host is not contacted, not logged and not counted.
+- The other-regions test sent its probes to the tool's address even where robots.txt was never
+  read, because the server refused the connection. There the probes now ask for `/robots.txt`.
+- A redirect could carry a check up to three fresh checks past the day's limit or the caller's
+  share. It stops there now.
+- An address with a zone id (`[..%1]`, `[..%2]`) counted as a new host each time. Such addresses
+  are refused.
+- A name with only IPv6 addresses ended in "couldn't reach a clear verdict". It now says that it
+  was not checked, and why.
+
 Still open, on purpose:
 
-- The ten-minute rule can be turned against a host. Whoever asks about any address on a host takes
-  that host's turn. For ten minutes everyone else gets the stored result for their own address, or
-  is told to wait. A check that fails or runs out of time takes the turn too. I see no fix inside
-  the rule; the alternative is to let many callers aim the checker at one host.
-- A caller's share of the day is counted by address, so someone with ten addresses can still use up
-  the day. A check that ends early, at a name that does not exist, still counts.
+- The ten-minute rule can be turned against a host, and not only once. Whoever asks about any
+  address on a host takes that host's turn. For ten minutes everyone else gets the stored result for
+  their own address, or is told to wait. A check that fails or runs out of time takes the turn too.
+  One caller who asks about a made-up address on a host every ten minutes can hold that host all
+  day: 144 turns, inside the share of 200. A redirect takes the turn of up to three hosts the asker
+  never named. While a host is held, a tool whose robots.txt redirects there is "not checked", and
+  the replacement search leaves out tools on it. I see no fix inside the rule; the alternative is to
+  let many callers aim the checker at one host. A smaller share per caller (`CASEFILE_CALLER_DAY`)
+  shortens it.
+- A caller's share of the day is counted by address (for IPv6, by /64 block). Someone with ten IPv4
+  addresses, or one home IPv6 line with its 256 blocks, can still use up the day. A check that ends
+  early, at a name that does not exist, still counts.
 - A refusal tells the asker that the host was contacted in the last ten minutes.
 
 - The limits are per caller address. Behind a proxy that hides addresses every visitor is one caller,

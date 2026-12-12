@@ -34,28 +34,42 @@ def load_stay_out(nets: str, lists: str) -> tuple:
     for part in (p.strip() for p in nets.split(",")):
         if part:
             out.append(ipaddress.ip_network(part))  # strict: "1.2.3.4/24" is a typo, not a wish for the whole block
-    for name in (n.strip() for n in lists.split(",")):
-        if not name:
-            continue
-        if not name.replace("-", "").isalnum() or not name.isascii():
-            raise ValueError(f"bad stay-out list name: {name!r}")
-        path = os.path.join(os.path.dirname(__file__), "deny", name + ".txt")
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.split("#", 1)[0].strip()
-                if line:
-                    out.append(ipaddress.ip_network(line))
+    for name in _list_names(lists):
+        out.extend(_read_list(name))
     return tuple(out)
+
+
+def _list_names(lists: str) -> list[str]:
+    return [n.strip() for n in lists.split(",") if n.strip()]
+
+
+def _read_list(name: str) -> list:
+    if not name.replace("-", "").isalnum() or not name.isascii():
+        raise ValueError(f"bad stay-out list name: {name!r}")
+    out = []
+    with open(os.path.join(os.path.dirname(__file__), "deny", name + ".txt"), encoding="utf-8") as fh:
+        for line in fh:
+            line = line.split("#", 1)[0].strip()
+            if line:
+                out.append(ipaddress.ip_network(line))
+    return out
+
+
+def has_v4_only_list(lists: str) -> bool:
+    """Is one of the named lists without any IPv6 block?"""
+    return any(not any(net.version == 6 for net in _read_list(name)) for name in _list_names(lists))
 
 
 STAY_OUT = load_stay_out(os.environ.get("CASEFILE_DENY_NETS", ""), os.environ.get("CASEFILE_DENY", ""))
 # A stay-out list that names only IPv4 blocks cannot vouch for any IPv6 address (Oracle publishes
 # no IPv6 list). So while such a list is set, or when asked (CASEFILE_NO_IPV6=1), IPv6 is not used.
-def no_ipv6(asked: str, stay_out: tuple) -> bool:
-    return asked == "1" or (bool(stay_out) and not any(net.version == 6 for net in stay_out))
+# The test is made list by list: one IPv6 address added by hand (CASEFILE_DENY_NETS) does not make
+# a named IPv4-only list complete.
+def no_ipv6(asked: str, stay_out: tuple, v4_only_list: bool = False) -> bool:
+    return asked == "1" or v4_only_list or (bool(stay_out) and not any(net.version == 6 for net in stay_out))
 
 
-NO_IPV6 = no_ipv6(os.environ.get("CASEFILE_NO_IPV6", ""), STAY_OUT)
+NO_IPV6 = no_ipv6(os.environ.get("CASEFILE_NO_IPV6", ""), STAY_OUT, has_v4_only_list(os.environ.get("CASEFILE_DENY", "")))
 
 
 def stays_out_of(addr: str) -> bool:
@@ -80,6 +94,12 @@ _LABEL = re.compile(r"^(?!-)[a-z0-9_-]{1,63}(?<!-)$")   # underscores exist in r
 
 class TargetError(ValueError):
     """The target can't be checked (bad input or not allowed)."""
+
+
+class NotHere(TargetError):
+    """A real address that THIS copy leaves alone because of its own settings: plain http where only
+    https is checked, IPv6 where it is switched off, a network it stays out of. It says nothing about
+    the address itself, so a check that meets it must say "not checked", never "down"."""
 
 
 @dataclass(frozen=True)
@@ -140,6 +160,8 @@ def parse_target(raw: str) -> Target:
         raise TargetError("only http and https targets are supported")
     if userinfo:
         raise TargetError("targets with a username or password are not allowed")
+    if "%" in hostname:                             # [2001:db8::1%1], %2, ...: one address, endless spellings
+        raise TargetError("addresses with a zone id are not checked")
     try:
         port = parts.port
     except ValueError as exc:
@@ -149,7 +171,7 @@ def parse_target(raw: str) -> Target:
     if port is not None and (port == 80) != (scheme == "http"):
         scheme = "http" if port == 80 else "https"
     if HTTPS_ONLY and scheme == "http":
-        raise TargetError("only https addresses are checked here")
+        raise NotHere("only https addresses are checked here")
 
     host = hostname.rstrip(".")
     if not host:
@@ -174,7 +196,9 @@ def parse_target(raw: str) -> Target:
         if literal.version == 6 and literal.ipv4_mapped is not None:
             literal = literal.ipv4_mapped
         if NO_IPV6 and literal.version == 6:
-            raise TargetError("IPv6 addresses are not checked here")
+            raise NotHere("IPv6 addresses are not checked here")
+        if stays_out_of(str(literal)):
+            raise NotHere("that address is on a network this checker stays out of")
         return Target(host=str(literal), is_ip=True, scheme=scheme, path=path, original=raw)
 
     try:
@@ -196,7 +220,7 @@ def require_public(addr: str) -> str:
     if not is_public_ip(addr):
         raise TargetError(f"refusing to connect to non-public address {addr}")
     if stays_out_of(addr):
-        raise TargetError("that address is on a network this checker stays out of")
+        raise NotHere("that address is on a network this checker stays out of")
     return addr
 
 

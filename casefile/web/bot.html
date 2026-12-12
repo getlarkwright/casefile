@@ -37,7 +37,7 @@ pre { background: var(--sheet); border: 1px solid var(--ink); padding: 14px 16px
 
 <h2>What it sends</h2>
 <ul>
-  <li>First a connection and a certificate check on port 443, to see that the server is there. No request is sent yet.</li>
+  <li>First a connection and a certificate check on {{ports}}, to see that the server is there. No request is sent yet.</li>
   <li>One request for <code>/robots.txt</code>. It obeys what it finds there.</li>
   <li>If robots.txt allows it, one MCP hello to the tool address: an <code>initialize</code> request with a fixed body. If the hello is refused it tries the older transport once, and if the server stays silent it tries once more.</li>
   <li>Sometimes one request for the front page, to tell a missing tool from a broken server.</li>
