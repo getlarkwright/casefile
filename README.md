@@ -61,7 +61,7 @@ Run it yourself:
 ```
 uv sync
 uv run python -m casefile.server        # http://127.0.0.1:8080
-uv run pytest                           # 113 offline tests
+uv run pytest                           # 166 offline tests
 uv run python -m evals.run              # the replayable evaluation (needs internet)
 ```
 
@@ -172,9 +172,35 @@ test (`tests/test_hardening.py`, `tests/test_server.py`):
 | The hosted checker would ask a domain's own name servers, so a caller could aim a DNS question at any address. | The hosted page asks three public resolvers only. |
 | An odd reply or address could end in a bare server error. | Every failure is a plain message, never a stack trace. |
 
-Still open, on purpose: the limits are per caller address, so many addresses together can still
-fill the queue (the page then says "busy"); and the page's styles are inline, so only its script is
-locked down by hash.
+Then I asked the same reviewer to attack the fixes. Seven of the ten held as they were. It found
+nine smaller gaps, and those are fixed and tested too:
+
+- A robots.txt that redirects was followed to any page on any site. Now it is followed only to another
+  robots.txt, or to a page on the same host.
+- `/api%2Fmcp` and `/api\mcp` slipped past `Disallow: /api/`. A path is now read every way a server
+  might read it, and one closed reading is enough to stay out.
+- Invisible Unicode (tag characters, soft hyphens, variation selectors) passed the text cleaner, and a
+  platform's error code and a redirect address reached the summary without quotes. All closed.
+- Addresses in one IPv6 /64 counted as separate callers. They are one caller now.
+- A check that ran out of time left its robots.txt request running. It is cancelled with the check.
+- The same search asked six times at once sent every hello six times. Each candidate now gets one.
+- A redirect could lead a check back into Casefile's own API, and `/lab/../api/...` passed as a lab
+  address. Both refused.
+- A TLS alert that the server names ("certificate expired") was read as a finding about its
+  certificate. Now only Casefile's own verification of the certificate counts.
+- 200 idle connections could make the server refuse new ones, and the container build fetched an
+  unpinned build tool. The cap is higher, the lab's slow answers are capped, and the code is copied
+  into the container instead of built.
+
+Still open, on purpose:
+
+- The limits are per caller address. Behind a proxy that hides addresses every visitor is one caller,
+  so the deployment has to say what its proxy sends (`CASEFILE_TRUST_PROXY`, `CASEFILE_CALLER_RUNNING`,
+  `CASEFILE_CALLER_CHECKS`). Many addresses together can still fill the queue; the page then says "busy".
+- The server should sit behind a proxy that closes idle connections. On its own it does not.
+- The page's styles are inline, so only its script is locked down by hash.
+- When an address answers a hello with a 301 or 302, the hello is sent again to the new address,
+  after that address's robots.txt allows it. Casefile wants to know if the new place answers.
 
 ## Built during the hackathon
 

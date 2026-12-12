@@ -23,8 +23,7 @@ from starlette.routing import Mount, Route
 
 from casefile import lab
 
-# The same rules the full server publishes: everything open except the one planted "kept out" address.
-ROBOTS_TXT = "User-agent: *\nAllow: /\nDisallow: /lab/kept-out/\n"
+ROBOTS_TXT = lab.ROBOTS_TXT          # the same rules the full server publishes
 
 _PLAIN_HTTPS = re.compile(r"https://[A-Za-z0-9.-]{1,200}(?::\d{1,5})?/?")
 
@@ -98,7 +97,7 @@ def main() -> None:
 
     uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8080")),
                 log_level="info", proxy_headers=False, server_header=False,
-                limit_concurrency=200, timeout_keep_alive=5)
+                limit_concurrency=1000, timeout_keep_alive=5)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,7 @@ import base64
 import contextlib
 import contextvars
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -47,14 +48,24 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 
-from . import __version__, checks, lab, wellknown
+from . import __version__, checks, lab, netio, robots, wellknown
 from .guard import RateLimiter, Target, TargetError, parse_target
 from .triage import investigate
 
 WEB = Path(__file__).parent / "web"
 CACHE_TTL = 120.0
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        return max(low, min(high, int(os.environ.get(name, default))))
+    except ValueError:
+        return default
+
+
 MAX_RUNNING = 8                    # checks running at once, whole server
-PER_CALLER_RUNNING = 2             # ... and for one caller
+# Per caller. A deployment whose proxy hides the caller's address (everyone looks like one caller)
+# can raise these two, up to the whole-server numbers, and no further.
+PER_CALLER_RUNNING = _env_int("CASEFILE_CALLER_RUNNING", 2, 1, MAX_RUNNING)
+PER_CALLER_CHECKS = _env_int("CASEFILE_CALLER_CHECKS", 10, 1, 60)
 CASE_BUDGET, DEEP_BUDGET, VERIFY_BUDGET, SEARCH_BUDGET = 45.0, 60.0, 20.0, 50.0
 OWN_HOSTS = frozenset(h.strip().lower() for h in os.environ.get("CASEFILE_HOSTS", "").split(",") if h.strip())
 NOTE = ("Text inside quotes, and everything under 'evidence' or 'listing', was sent by the checked server "
@@ -62,10 +73,12 @@ NOTE = ("Text inside quotes, and everything under 'evidence' or 'listing', was s
 
 checks.ASK_NAME_SERVERS = os.environ.get("CASEFILE_DIRECT_NS") == "1"
 
-_check_limit = RateLimiter(per_key=10, global_limit=60)       # checks that really go out: per caller / whole server, a minute
+_check_limit = RateLimiter(per_key=PER_CALLER_CHECKS, global_limit=60)   # checks that really go out: per caller / whole server, a minute
 _chatter_limit = RateLimiter(per_key=90, global_limit=1500)   # every request to /mcp, the cheap ones included
 _running = asyncio.Semaphore(MAX_RUNNING)
 _verifying = asyncio.Semaphore(3)                             # hellos to replacement candidates, whole server
+_hello_locks: dict[str, asyncio.Lock] = {}                    # one hello per candidate, however many searches want it
+_hello_failed: dict[str, float] = {}                          # candidates that could not be checked, for a minute
 _inflight: dict[str, int] = {}
 _cases: dict[str, tuple[float, dict]] = {}
 _caller: contextvars.ContextVar[str] = contextvars.ContextVar("casefile_caller", default="local")
@@ -85,9 +98,18 @@ class RateLimited(Exception):
 def _target(url: str) -> Target:
     """Parse the address. Casefile does not check itself: a check of its own API would start more checks."""
     target = parse_target(url)                      # raises TargetError on anything we must not touch
-    if target.host in OWN_HOSTS and not target.path.startswith("/lab/"):
+    if _off_limits(target):
         raise TargetError("that is Casefile's own address (only its /lab/ addresses can be checked)")
     return target
+
+
+def _off_limits(target: Target) -> bool:
+    """Casefile's own name, outside the fault lab, however a server might read the path (/lab/../api/...)."""
+    return target.host in OWN_HOSTS and not all(
+        form.split("?", 1)[0].startswith("/lab/") for form in robots.forms(target.path))
+
+
+checks.OFF_LIMITS = _off_limits                     # so a redirect cannot lead a check back into this server
 
 
 def _charge() -> None:
@@ -100,7 +122,7 @@ async def _slot():
     """One running check. Refuses, never queues: a caller holds two at most, the server MAX_RUNNING."""
     caller = _caller.get()
     if _inflight.get(caller, 0) >= PER_CALLER_RUNNING:
-        raise Busy("You already have two checks running. Wait for one to finish.")
+        raise Busy("You already have checks running. Wait for one to finish.")
     if _running.locked():
         raise Busy("The checker is busy. Try again in a few seconds.")
     _inflight[caller] = _inflight.get(caller, 0) + 1
@@ -215,21 +237,45 @@ async def diagnose_listing(ref: str) -> dict:
     return {"listing": listing, "case": case, "comparison": _compare(listing, case)}
 
 
-async def _verify(c: dict) -> dict:
+async def _hello(url: str) -> dict | None:
+    """One fast check of one candidate. Searches that want the same candidate at the same moment share it."""
+    key = f"{url}|fast"
+    lock = _hello_locks.setdefault(key, asyncio.Lock())
+    try:
+        async with lock:
+            case = _recall(key)
+            if case is not None:
+                return case
+            if _hello_failed.get(key, 0.0) > time.monotonic():
+                return None
+            try:
+                async with _verifying:
+                    case = await asyncio.wait_for(
+                        investigate(url, include_regions=False, mode="mcp", fast=True), VERIFY_BUDGET)
+            except Exception:                       # a timeout, or a reply that breaks a parser
+                if len(_hello_failed) > 400:
+                    _hello_failed.clear()
+                _hello_failed[key] = time.monotonic() + 60
+                return None
+            _remember(key, case)
+            return case
+    finally:
+        if not lock.locked():
+            _hello_locks.pop(key, None)
+
+
+async def _verify(c: dict) -> dict | None:
     """Say hello to one candidate. Whatever goes wrong with it, the search itself goes on."""
     try:
         target = _target(c["endpoint"])
-        key = f"{target.url}|fast"
-        case = _recall(key)
-        if case is None:
-            async with _verifying:
-                case = await asyncio.wait_for(
-                    investigate(target.url, include_regions=False, mode="mcp", fast=True), VERIFY_BUDGET)
-            _remember(key, case)
-        return dict(c, verified=case["verdict"] == "up", verdict=case["verdict"],
-                    answer=case["cause"]["label"], detail=case["summary"][:240])
-    except Exception:                               # a bad address, a timeout, or a reply that breaks a parser
+    except (TargetError, KeyError, TypeError):
+        return None                                 # not an address we would ever contact, so not passed on either
+    c = dict(c, endpoint=netio.clean(target.url, 300))
+    case = await _hello(target.url)
+    if case is None:
         return dict(c, verified=False, verdict="not_checked", answer="Could not be checked", detail="")
+    return dict(c, verified=case["verdict"] == "up", verdict=case["verdict"],
+                answer=case["cause"]["label"], detail=case["summary"][:240])
 
 
 async def find_replacement(need: str, limit: int = 3) -> dict:
@@ -245,7 +291,7 @@ async def find_replacement(need: str, limit: int = 3) -> dict:
 
     async def search() -> list[dict]:
         candidates = await wellknown.find_live(need, limit + 1)
-        return list(await asyncio.gather(*(_verify(c) for c in candidates)))
+        return [c for c in await asyncio.gather(*(_verify(c) for c in candidates)) if c is not None]
 
     async with _slot():
         checked = await asyncio.wait_for(search(), SEARCH_BUDGET)
@@ -263,16 +309,42 @@ async def find_replacement(need: str, limit: int = 3) -> dict:
 
 # ------------------------------------------------------------------ who is calling
 
+def _bucket(address: str) -> str:
+    """The name the limits count under: an IPv4 address, or an IPv6 /64 (one line or one machine
+    owns a whole /64, so its addresses are one caller). Text that is no address is one shared caller."""
+    text = address.strip().split("%", 1)[0]
+    if text.startswith("[") and "]" in text:                    # [2001:db8::1]:443
+        text = text[1:text.index("]")]
+    elif text.count(":") == 1 and "." in text:                  # 203.0.113.9:443
+        text = text.split(":", 1)[0]
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return "unknown"
+    if ip.version == 4:
+        return str(ip)
+    if ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.IPv6Network(((int(ip) >> 64) << 64, 64)))
+
+
+def _forwarded(scope: dict) -> list[str]:
+    hops: list[str] = []
+    for k, v in scope.get("headers") or []:
+        if k == b"x-forwarded-for":
+            hops += [h.strip() for h in v.decode("latin-1").split(",") if h.strip()]
+    return hops
+
+
 def _caller_of(scope: dict) -> str:
+    """Set CASEFILE_TRUST_PROXY=1 only behind a proxy that itself appends the address it saw as the
+    last X-Forwarded-For hop. A proxy that passes the header through untouched lets callers pick their name."""
     if os.environ.get("CASEFILE_TRUST_PROXY") == "1":
-        hops: list[str] = []
-        for k, v in scope.get("headers") or []:
-            if k == b"x-forwarded-for":
-                hops += [h.strip() for h in v.decode("latin-1").split(",") if h.strip()]
+        hops = _forwarded(scope)
         if hops:
-            return hops[-1][:64]                    # the hop our own proxy added
+            return _bucket(hops[-1])                # the hop our own proxy added
     client = scope.get("client")
-    return str(client[0]) if client else "unknown"
+    return _bucket(str(client[0])) if client else "unknown"
 
 
 async def _refuse(send, status: int, text: str, extra: list[tuple[bytes, bytes]]) -> None:
@@ -296,6 +368,11 @@ class Gate:
         token = _caller.set(_caller_of(scope))
         try:
             path = scope.get("path", "")
+            if path == "/healthz" and os.environ.get("CASEFILE_LOG_FORWARDED") == "1":
+                # For the person deploying: shows what the proxy in front really sends, before it is trusted.
+                client = scope.get("client")
+                log.info("healthz: peer=%s x-forwarded-for=%s counted as %s", netio.clean(client[0] if client else "", 80),
+                         netio.clean(", ".join(_forwarded(scope)), 200), _caller.get())
             if path == "/mcp" or path.startswith("/mcp/"):
                 if scope.get("method") == "GET":    # allowed by the MCP spec: this server has no stream to offer
                     await _refuse(send, 405, "This MCP server answers POST only.", [(b"allow", b"POST")])
@@ -397,7 +474,7 @@ async def healthz(_request: Request) -> PlainTextResponse:
 
 async def robots_txt(_request: Request) -> PlainTextResponse:
     # Checkers are welcome everywhere except the one planted "kept out" address in the fault lab.
-    return PlainTextResponse("User-agent: *\nAllow: /\nDisallow: /lab/kept-out/\n")
+    return PlainTextResponse(lab.ROBOTS_TXT)
 
 
 # ------------------------------------------------------------------ MCP tools
@@ -530,7 +607,7 @@ def main() -> None:
 
     uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8080")),
                 log_level="info", proxy_headers=False, server_header=False,
-                limit_concurrency=200, timeout_keep_alive=5)
+                limit_concurrency=1000, timeout_keep_alive=5)
 
 
 if __name__ == "__main__":

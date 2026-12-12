@@ -26,8 +26,8 @@ class WellknownError(Exception):
 
 
 def _clean(value: object, limit: int) -> str:
-    text = "" if value is None else str(value)
-    return re.sub(r"[\x00-\x1f\x7f]+", " ", text).strip()[:limit]
+    """The index repeats what publishers wrote. Same treatment as text from any other server."""
+    return netio.clean(value, limit)
 
 
 def _spend() -> None:

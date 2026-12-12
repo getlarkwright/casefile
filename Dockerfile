@@ -9,9 +9,10 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
-COPY pyproject.toml README.md LICENSE ./
+# The code is copied, not built: a build would fetch setuptools at whatever version is newest.
+COPY LICENSE ./
 COPY casefile ./casefile
-RUN pip install --no-cache-dir --no-deps . && useradd --system --no-create-home casefile
+RUN useradd --system --no-create-home casefile
 USER casefile
 
 EXPOSE 8080

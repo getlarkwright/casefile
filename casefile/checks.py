@@ -43,6 +43,11 @@ def result(layer: str, status: str, headline: str, evidence: list[dict],
             "evidence": evidence, "owner": netio.clean(owner, 200), "data": data or {}}
 
 
+def OFF_LIMITS(_target: Target) -> bool:
+    """Addresses this checker must never contact. The hosted server replaces this with a test for its own name."""
+    return False
+
+
 def quoted(text: object, cap: int) -> str:
     """Someone else's words, marked as theirs: cleaned, capped, and inside quotes they cannot close."""
     return "'" + netio.clean(text, cap).replace("'", "\u2019").replace('"', "\u201d") + "'"
@@ -499,8 +504,7 @@ def tls_from_request(host: str, error: str) -> dict:
 
     Used when the separate handshake probe could not get through a moment later (a busy or
     rate-limiting host). The request got as far as the handshake, so its error is first-hand."""
-    low = (error or "").lower()
-    if any(w in low for w in ("certificate", "hostname", "self-signed", "self signed", "issuer")):
+    if (error or "").lower().startswith(netio.VERIFY_FAILED):      # we verified the certificate and it failed
         kind = netio.classify_verify(error)
     elif any(a in (error or "").upper() for a in NO_SITE_ALERTS):
         kind = "no_site"
@@ -831,7 +835,7 @@ def error_signature(r: "netio.HttpResult") -> tuple[str, str]:
     h = r.headers
     body = (r.body_text or "")[:4000].lower()
     if "x-vercel-error" in h:
-        return "Vercel", f"Vercel reports {h['x-vercel-error']}: no deployment serves this address any more"
+        return "Vercel", f"Vercel reports {quoted(h['x-vercel-error'], 60)}: no deployment serves this address any more"
     if "ngrok-error-code" in h or "err_ngrok_" in body:
         return "ngrok", "the ngrok tunnel is offline (it ran from someone's own computer)"
     if h.get("x-railway-fallback") == "true":
@@ -1036,11 +1040,11 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
                 break
             closed = await gate(nxt) if gate is not None else ""
             if closed:
-                code, moved_to = "moved_closed", nxt.url
-                sentence = f"The listed address redirects to {nxt.url}. {closed}"
+                code, moved_to = "moved_closed", netio.clean(nxt.url, 300)
+                sentence = f"The listed address redirects to {quoted(nxt.url, 200)}. {closed}"
                 evidence.append(ev(f"robots.txt at {nxt.host}", closed))
                 break
-            cur, moved, moved_to = nxt, True, nxt.url
+            cur, moved, moved_to = nxt, True, netio.clean(nxt.url, 300)
             continue
         break
     else:
@@ -1075,7 +1079,7 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
     if code == "moved_closed":
         return result("mcp", "warn", sentence, evidence, "the tool's publisher (update the listed address)", data)
     if code in ALIVE_CODES and moved:
-        return result("mcp", "warn", f"The tool moved: the listed address redirects to {cur.url}, where it answers.",
+        return result("mcp", "warn", f"The tool moved: the listed address redirects to {quoted(cur.url, 200)}, where it answers.",
                       evidence, "the tool's publisher (update the listed address)", dict(data, code="moved"))
     if code in ALIVE_CODES:
         return result("mcp", "ok", sentence, evidence, "", data)
@@ -1122,6 +1126,13 @@ async def _fetch_robots_once(target: Target, ip: str | None) -> "netio.HttpResul
             try:
                 nxt = parse_target(loc)
             except TargetError:
+                break
+            # Follow only to another robots.txt, or to a page on the same host. A redirect to some other
+            # site's page is not followed: that site never said a checker may fetch it. It then counts as
+            # "no robots.txt here", which is what the page behind it would have told us anyway.
+            if nxt.host != cur.host and nxt.path.split("?", 1)[0] != "/robots.txt":
+                break
+            if OFF_LIMITS(nxt):
                 break
             addr = addr if nxt.host == cur.host and nxt.scheme == cur.scheme else None
             cur, path = nxt, nxt.path

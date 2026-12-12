@@ -29,9 +29,13 @@ def fresh(monkeypatch):
     monkeypatch.setattr(server, "_verifying", asyncio.Semaphore(3))
     server._inflight.clear()
     server._cases.clear()
+    server._hello_locks.clear()
+    server._hello_failed.clear()
     yield
     server._inflight.clear()
     server._cases.clear()
+    server._hello_locks.clear()
+    server._hello_failed.clear()
 
 
 def fake_checks(monkeypatch, behave=None):
@@ -120,7 +124,7 @@ def test_one_caller_cannot_hold_every_slot(monkeypatch):
             while len(seen) < 2:
                 await asyncio.sleep(0.01)
             third = await a.get("/api/diagnose", params={"url": "https://example.com/slow2"})
-            assert third.status_code == 503 and "two checks running" in third.json()["error"]
+            assert third.status_code == 503 and "checks running" in third.json()["error"]
             other = asyncio.ensure_future(b.get("/api/diagnose", params={"url": "https://example.com/other"}))
             while len(seen) < 3:
                 await asyncio.sleep(0.01)            # the second caller got in while the first holds two
@@ -172,13 +176,14 @@ def test_replacement_search_survives_bad_candidates_and_does_not_multiply(monkey
     assert r.status_code == 200
     out = r.json()
     assert [c["handle"] for c in out["replacements"]] == ["h0"]
-    assert {c["handle"] for c in out["also_listed_but_not_confirmed"]} == {"h1", "h2", "h3"}
+    assert {c["handle"] for c in out["also_listed_but_not_confirmed"]} == {"h2", "h3"}
+    assert "[::1" not in r.text                      # an address we would never contact is not passed on either
     assert asked_for == [4]                          # limit 3 asks the index for 4, not 7
     first = len(seen)
     assert first == 3                                # the malformed address was never contacted
     assert get("/api/replacement", {"need": "current weather for a city"}).status_code == 200
-    assert len(seen) - first <= 2                    # the one that answered is remembered; only failures are retried
-    assert server._inflight == {}
+    assert len(seen) == first                        # answers are remembered, and so are failures, for a minute
+    assert server._inflight == {} and server._hello_locks == {}
 
 
 def test_replacement_needs_words(monkeypatch):
@@ -245,3 +250,130 @@ def test_mcp_endpoint(monkeypatch):
                 assert codes == [200, 200, 200, 429, 429]
                 assert (await b.post("/mcp", content=rpc("tools/list"), headers=MCP_HEADERS)).status_code == 200
     asyncio.run(go())
+
+
+# ---------------------------------------------------------------- second review round
+
+def test_searches_for_the_same_thing_share_their_hellos(monkeypatch):
+    async def a_moment(_url):
+        await asyncio.sleep(0.05)
+    seen = fake_checks(monkeypatch, a_moment)
+    monkeypatch.setattr(server, "PER_CALLER_RUNNING", 8)
+
+    async def find_live(need, limit=5):
+        return [{"handle": f"h{i}", "name": "n", "summary": "s", "endpoint": f"https://tool{i}.example.com/mcp", "page": "p"}
+                for i in range(4)]
+    monkeypatch.setattr(wellknown, "find_live", find_live)
+
+    async def go():
+        async with client() as c:
+            return await asyncio.gather(*(c.get("/api/replacement", params={"need": "current weather for a city"}) for _ in range(6)))
+    done = asyncio.run(go())
+    assert [r.status_code for r in done] == [200] * 6
+    assert sorted(u for u, _caller in seen) == [f"https://tool{i}.example.com/mcp" for i in range(4)]    # 4 hellos, not 24
+    assert server._hello_locks == {}
+
+
+@pytest.mark.parametrize("address, name", [
+    ("203.0.113.9", "203.0.113.9"), ("203.0.113.9:4431", "203.0.113.9"), ("::ffff:203.0.113.9", "203.0.113.9"),
+    ("2001:db8:1:2::1", "2001:db8:1:2::/64"), ("2001:db8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"),
+    ("[2001:db8:1:2::9]:443", "2001:db8:1:2::/64"), ("2001:db8:1:3::1", "2001:db8:1:3::/64"), ("fe80::1%eth0", "fe80::/64"),
+    ("", "unknown"), ("not an address", "unknown"), ("203.0.113.999", "unknown"), ("a" * 500, "unknown"),
+])
+def test_callers_are_counted_by_address_or_by_ipv6_block(address, name):
+    assert server._bucket(address) == name
+
+
+def scope(peer, forwarded=None):
+    headers = [(b"x-forwarded-for", forwarded.encode())] if forwarded is not None else []
+    return {"type": "http", "client": (peer, 4000), "headers": headers}
+
+
+def test_forwarded_header_is_ignored_unless_the_proxy_is_trusted(monkeypatch):
+    monkeypatch.delenv("CASEFILE_TRUST_PROXY", raising=False)
+    assert server._caller_of(scope("198.51.100.1", "203.0.113.50")) == "198.51.100.1"
+    monkeypatch.setenv("CASEFILE_TRUST_PROXY", "1")
+    assert server._caller_of(scope("198.51.100.1", "9.9.9.9, 203.0.113.50")) == "203.0.113.50"      # the last hop, ours
+    assert server._caller_of(scope("198.51.100.1", "9.9.9.9, made-up-name-7")) == "unknown"         # junk is one caller
+    assert server._caller_of(scope("198.51.100.1")) == "198.51.100.1"
+
+
+def test_one_ipv6_block_is_one_caller(monkeypatch):
+    async def go():
+        release = asyncio.Event()
+
+        async def wait(_url):
+            await release.wait()
+        seen = fake_checks(monkeypatch, wait)
+        async with client("2001:db8:1:2::1") as a, client("2001:db8:1:2::2") as b, client("2001:db8:1:2:9::3") as c:
+            slow = [asyncio.ensure_future(x.get("/api/diagnose", params={"url": f"https://example.com/slow{i}"}))
+                    for i, x in enumerate((a, b))]
+            while len(seen) < 2:
+                await asyncio.sleep(0.01)
+            third = await c.get("/api/diagnose", params={"url": "https://example.com/slow2"})
+            assert third.status_code == 503                 # a new address in the same /64 is the same caller
+            release.set()
+            await asyncio.gather(*slow)
+    asyncio.run(go())
+
+
+def test_limits_from_the_environment_stay_inside_the_server_wide_ones(monkeypatch):
+    monkeypatch.setenv("X_TEST_LIMIT", "500")
+    assert server._env_int("X_TEST_LIMIT", 2, 1, 8) == 8
+    monkeypatch.setenv("X_TEST_LIMIT", "-3")
+    assert server._env_int("X_TEST_LIMIT", 2, 1, 8) == 1
+    monkeypatch.setenv("X_TEST_LIMIT", "lots")
+    assert server._env_int("X_TEST_LIMIT", 2, 1, 8) == 2
+    monkeypatch.delenv("X_TEST_LIMIT")
+    assert server._env_int("X_TEST_LIMIT", 2, 1, 8) == 2
+
+
+@pytest.mark.parametrize("path", ["/lab/../api/diagnose?url=https://example.com/", "/lab/%2e%2e/api/summary", "/lab/..%2Fapi/summary",
+                                  "/lab//../mcp", "/lab\\..\\api\\summary", "/lab/%252e%252e/api/summary", "/lab", "/"])
+def test_no_dressed_up_path_gets_casefile_to_check_itself(monkeypatch, path):
+    seen = fake_checks(monkeypatch)
+    monkeypatch.setattr(server, "OWN_HOSTS", frozenset({"casefile.example.org"}))
+    assert get("/api/diagnose", {"url": "https://casefile.example.org" + path}).status_code == 400
+    assert seen == []
+
+
+def test_a_redirect_cannot_lead_a_check_back_into_casefile(monkeypatch):
+    from casefile import checks, netio, triage
+    monkeypatch.setattr(server, "OWN_HOSTS", frozenset({"casefile.example.org"}))
+    calls = []
+
+    async def dns_fast(host):
+        return checks.result("dns", "ok", "resolves", [], "", {"addresses_v4": ["93.184.216.34"], "addresses_v6": [], "resolvers": {}})
+
+    async def resolve(host):
+        return ["93.184.216.34"], [], []
+
+    async def fake_request(host, ip, scheme, path, **kw):
+        calls.append(f"{kw.get('method', 'GET')} {host}{path}")
+        if host == "casefile.example.org":
+            raise AssertionError("the checker contacted itself")
+        if path == "/robots.txt":
+            return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=404, at="t")
+        return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=307, at="t",
+                                headers={"location": "https://casefile.example.org/api/diagnose?url=https://casefile.example.org/"})
+    monkeypatch.setattr(checks, "check_dns_fast", dns_fast)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    case = asyncio.run(triage.investigate("https://bounce.example.com/mcp", include_regions=False, mode="mcp", fast=True))
+    assert case["cause"]["code"] == "moved_closed"
+    assert all("casefile.example.org" not in c for c in calls)
+    # ... but its own fault lab may still be reached through a redirect
+    assert not server._off_limits(server.parse_target("https://casefile.example.org/lab/ok/mcp"))
+    assert server._off_limits(server.parse_target("https://casefile.example.org/robots.txt"))
+
+
+def test_what_the_proxy_sends_can_be_logged_for_the_person_deploying(monkeypatch, caplog):
+    import logging
+    monkeypatch.setenv("CASEFILE_LOG_FORWARDED", "1")
+
+    async def go():
+        async with client("198.51.100.44") as c:
+            return await c.get("/healthz", headers={"x-forwarded-for": "203.0.113.77"})
+    with caplog.at_level(logging.INFO, logger="casefile"):
+        assert asyncio.run(go()).text == "ok"
+    assert any("peer=198.51.100.44" in m and "203.0.113.77" in m for m in caplog.messages)

@@ -19,6 +19,7 @@ from __future__ import annotations
 import posixpath
 import re
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 
 MAX_LINES = 5000
 _TOKEN = re.compile(r"[A-Za-z_-]+")
@@ -44,16 +45,36 @@ def normalize(path: str) -> str:
     return "".join(out)
 
 
+def _tidy(bare: str) -> str:
+    tidy = posixpath.normpath(re.sub(r"/{2,}", "/", bare)) if bare else "/"
+    return tidy + "/" if bare.endswith("/") and tidy != "/" else tidy
+
+
 def _variants(path: str) -> list[str]:
-    """The path as written, and as a server that tidies paths would see it (// and /../ resolved).
-    We stay out if a rule closes either one: when in doubt, a checker does not go in."""
+    """The path as written, then every way a server might read it: // and /../ resolved, escapes
+    decoded (%2F becomes /, once and twice), a backslash taken as a slash.
+    We stay out if a rule closes any one of them: when in doubt, a checker does not go in."""
     p = normalize(path)
     bare, sep, query = p.partition("?")
-    tidy = posixpath.normpath(re.sub(r"/{2,}", "/", bare)) if bare else "/"
-    if bare.endswith("/") and tidy != "/":
-        tidy += "/"
-    tidy += sep + query
-    return [p] if tidy == p else [p, tidy]
+    readings, decoded = [bare], bare
+    for _ in range(2):                              # the server may decode once, a proxy in front once more
+        again = unquote(decoded)
+        if again == decoded:
+            break
+        decoded = again
+        readings.append(decoded)
+    readings += [r.replace("\\", "/") for r in readings if "\\" in r]
+    out = [p]
+    for r in readings:
+        for form in (r, _tidy(r)):
+            if form + sep + query not in out:
+                out.append(form + sep + query)
+    return out
+
+
+def forms(path: str) -> list[str]:
+    """Every way a server might read this path (see _variants)."""
+    return _variants(path)
 
 
 @dataclass

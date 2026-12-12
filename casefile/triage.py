@@ -84,6 +84,18 @@ def _verdict(layers: dict[str, dict], final: str) -> tuple[str, str | None]:
 async def investigate(raw_target: str, include_regions: bool = True, mode: str = "site",
                       fast: bool = False, cache: dict | None = None, hello_budget=None) -> dict:
     """Full outside-in investigation of one address. Read-only."""
+    rcache: dict = cache if cache is not None else {}       # one robots.txt fetch per host, also inside a single case
+    try:
+        return await _investigate(raw_target, include_regions, mode, fast, cache, hello_budget, rcache)
+    finally:
+        if cache is None:                # nothing a single case started may outlive it (a timeout or a hang-up)
+            for fut in rcache.values():
+                if not fut.done():
+                    fut.cancel()
+
+
+async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: bool,
+                       cache: dict | None, hello_budget, rcache: dict) -> dict:
     target: Target = parse_target(raw_target)
     started = time.monotonic()
     final = "mcp" if mode == "mcp" else "http"
@@ -114,10 +126,10 @@ async def investigate(raw_target: str, include_regions: bool = True, mode: str =
              ([a for a in addresses if netio.ip_version(a) == 6] if netio.family_available(6) else [])
     dns_dead = L["dns"]["status"] == "fail" or L["registration"]["status"] == "fail"
 
-    rcache = cache if cache is not None else {}      # one robots.txt fetch per host, also inside a single case
-
     async def gate(t: Target) -> str:
         """May we contact this other address (a redirect target, the front page)? "" means yes."""
+        if checks.OFF_LIMITS(t):
+            return "That address belongs to this checker, which does not check itself, so we stopped there."
         rr = await _memo(rcache, ("robots", t.scheme, t.host), lambda: checks.fetch_robots(t, None))
         rd = checks.judge_robots(t, rr)["data"]
         if rd["state"] == "disallow":

@@ -13,6 +13,7 @@ import re
 import socket
 import ssl
 import time
+import unicodedata
 import zlib
 from dataclasses import dataclass, field
 
@@ -148,6 +149,9 @@ def _name_of(rdn_seq) -> str:
     return parts.get("commonName") or parts.get("organizationName") or ""
 
 
+VERIFY_FAILED = "certificate verify failed"
+
+
 def classify_verify(msg: str) -> str:
     m = msg.lower()
     if "expired" in m:
@@ -231,14 +235,27 @@ class HttpResult:
 # Bounded on purpose: these run on bytes a stranger's server chose, on the one event loop.
 _TITLE = re.compile(rb"<title[^>]{0,200}>(.{0,200}?)</title>", re.I | re.S)
 _TAG = re.compile(rb"<[^<>]{1,300}>")
-_UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+")
+_DROP = frozenset(("Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp"))      # control, format, private, unassigned, line breaks
+_BLANK = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0")  # letters and marks that render as nothing
+
+
+def _shows(ch: str) -> bool:
+    """Is this a character a reader can see? Hidden ones can carry text past a person and into a model."""
+    o = ord(ch)
+    if o < 0x7F:
+        return o >= 0x20
+    if ch in _BLANK or 0xFE00 <= o <= 0xFE0F or 0x180B <= o <= 0x180F or 0xE0100 <= o <= 0xE01EF:   # variation selectors
+        return False
+    return unicodedata.category(ch) not in _DROP
 
 
 def clean(text: object, cap: int) -> str:
     """Text that someone else's server sent, made safe to pass on: one line, no control,
     invisible or direction-changing characters, and never longer than `cap`."""
     raw = "" if text is None else str(text)[: cap * 4 + 200]
-    return re.sub(r"\s+", " ", _UNSAFE.sub(" ", raw)).strip()[:cap]
+    if not (raw.isascii() and raw.isprintable()):
+        raw = "".join(ch if _shows(ch) else " " for ch in raw)
+    return re.sub(r"\s+", " ", raw).strip()[:cap]
 
 
 def _dechunk(raw: bytes) -> bytes:
@@ -368,7 +385,8 @@ async def http_request_pinned(host: str, ip: str, scheme: str, path: str, *, met
     except asyncio.TimeoutError:
         res.error_kind, res.error = "timeout", f"no complete response within {timeout:.0f}s"
     except ssl.SSLCertVerificationError as exc:
-        res.error_kind, res.error = "tls", clean(exc.verify_message or str(exc), 200)
+        # Our own verdict on the certificate. The prefix tells it apart from an alert, whose name the server picks.
+        res.error_kind, res.error = "tls", VERIFY_FAILED + ": " + clean(exc.verify_message or str(exc), 180)
     except ssl.SSLError as exc:
         res.error_kind, res.error = "tls", clean(exc.reason or str(exc), 200)
     except ConnectionRefusedError:

@@ -43,7 +43,11 @@ FAULTS: dict[str, tuple[str, str]] = {
     "kept-out": ("robots_closed", "A healthy tool whose robots.txt tells checkers to stay out."),
 }
 
+# Published by any server that hosts the lab: everything open except the one planted "kept out" address.
+ROBOTS_TXT = "User-agent: *\nAllow: /\nDisallow: /lab/kept-out/\n"
+
 _HANGING = asyncio.Semaphore(12)          # never let planted hangs pile up
+_SLOW = asyncio.Semaphore(40)             # ... nor the planted slow answers
 
 
 def _hello_ok() -> JSONResponse:
@@ -62,7 +66,10 @@ async def fault(request: Request) -> Response:
     if name in ("ok", "kept-out"):
         return _hello_ok() if post else PlainTextResponse("Method Not Allowed", 405)
     if name == "slow":
-        await asyncio.sleep(5)
+        if _SLOW.locked():
+            return PlainTextResponse("Too many planted slow answers in flight.", 503)
+        async with _SLOW:
+            await asyncio.sleep(5)
         return _hello_ok() if post else PlainTextResponse("Method Not Allowed", 405)
     if name == "auth":
         return JSONResponse({"error": "unauthorized"}, 401, headers={"WWW-Authenticate": 'Bearer realm="lab"'})
