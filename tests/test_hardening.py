@@ -698,7 +698,7 @@ def triage_regions_path_for(state):
     return triage.regions_path({"robots": {"data": {"state": state}}}, guard.parse_target("https://tool.example.com/mcp"))
 
 
-def hello_through(monkeypatch, start, location, addresses=None):
+def hello_through(monkeypatch, start, location, addresses=None, dns_lost=False):
     """A tool whose first answer is a redirect with this Location. Everything else says hello back.
     `addresses` gives a host its own (v4, v6) answer; every other host has one public IPv4 address."""
     from casefile import triage
@@ -710,6 +710,10 @@ def hello_through(monkeypatch, start, location, addresses=None):
     async def resolve(host):
         v4, v6 = (addresses or {}).get(host, (["93.184.216.34"], []))
         return list(v4), list(v6), []
+
+    async def for_sure(host):                        # DNS answered clearly, unless the test says otherwise
+        return not dns_lost
+    monkeypatch.setattr(checks, "no_address_for_sure", for_sure)
 
     async def fake_request(host, ip, scheme, path, **kw):
         method = kw.get("method", "GET")
@@ -1038,6 +1042,61 @@ def test_a_redirect_to_a_name_with_no_public_address_is_dead_and_not_logged(monk
     assert case["cause"]["code"] == "redirect_dead" and case["verdict"] == "down"
     assert case["cause"]["agent_action"] != "use_new_address" and asked == []
     assert all(c.split(" ", 1)[1].startswith("tool.example.com/") for c in calls), calls
+
+
+def test_a_lost_dns_answer_about_the_redirects_host_is_not_a_dead_tool(monkeypatch):
+    """Round 8: when the one resolver timed out for the redirect's host, the tool was called DOWN and the
+    agent was told to replace it. The host was alive."""
+    asked = []
+    monkeypatch.setattr(checks, "VISIT", lambda target: asked.append(target.host) or "")
+    calls, case = hello_through(monkeypatch, "https://tool.example.com/mcp", "https://busy.example.net/mcp",
+                                addresses={"busy.example.net": ([], [])}, dns_lost=True)
+    assert case["verdict"] == "unknown" and case["cause"]["code"] == "redirect_wait"
+    assert case["cause"]["group"] == "not_checked" and case["cause"]["agent_action"] != "replace"
+    assert "no clear answer" in case["summary"] and case["who_fixes_it"] == "" and asked == []
+
+
+def dns_reply(rcode, *records):
+    return netio.DnsAnswer(server="t", rcode=rcode, answers=list(records))
+
+
+@pytest.mark.parametrize("replies, sure", [
+    ({}, True),                                                                  # every resolver: NOERROR, no records
+    ({("9.9.9.9", "A"): dns_reply("NXDOMAIN")}, True),
+    ({("1.1.1.1", "A"): dns_reply("TIMEOUT")}, False),                              # one lost answer is enough to not know
+    ({("8.8.8.8", "AAAA"): dns_reply("SERVFAIL")}, False),
+    ({("9.9.9.9", "A"): dns_reply("ERROR")}, False),
+    ({("8.8.8.8", "A"): dns_reply("NOERROR", ("A", "93.184.216.34"))}, False),      # another resolver does know an address
+    ({("8.8.8.8", "A"): dns_reply("NOERROR", ("A", "10.0.0.5"))}, True),            # a private address is not a public one
+])
+def test_no_address_is_only_believed_when_three_resolvers_say_so_clearly(monkeypatch, replies, sure):
+    asked = []
+
+    async def dns_query(name, rdtype, server, **kw):
+        asked.append((server, rdtype))
+        return replies.get((server, rdtype), dns_reply("NOERROR"))
+    monkeypatch.setattr(netio, "dns_query", dns_query)
+    assert asyncio.run(checks.no_address_for_sure("gone.example.net")) is sure
+    assert sorted(asked) == sorted((s, t) for s in checks.RESOLVERS for t in ("A", "AAAA"))
+
+
+def test_a_robots_redirect_to_a_host_with_a_lost_dns_answer_blames_nobody(monkeypatch):
+    async def fake_request(host, ip, scheme, path, **kw):
+        return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=301,
+                                headers={"location": "https://www.example.net/robots.txt"}, at="t")
+
+    async def resolve(host):
+        return [], [], []
+
+    async def not_sure(host):
+        return False
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    monkeypatch.setattr(checks, "no_address_for_sure", not_sure)
+    monkeypatch.setattr(checks, "VISIT", lambda target: pytest.fail("a host nothing is sent to must not be marked"))
+    target = guard.parse_target("https://tool.example.com/mcp")
+    judged = checks.judge_robots(target, asyncio.run(checks._fetch_robots_once(target, "93.184.216.34")))
+    assert judged["data"]["state"] == "later" and judged["owner"] == ""
 
 
 def test_no_other_region_is_asked_about_a_name_this_copy_does_not_contact(monkeypatch):

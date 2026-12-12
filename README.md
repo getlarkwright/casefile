@@ -82,7 +82,7 @@ Run it yourself:
 ```
 uv sync
 uv run python -m casefile.server        # http://127.0.0.1:8080
-uv run pytest                           # 293 offline tests
+uv run pytest                           # 302 offline tests
 uv run python -m evals.run              # the replayable evaluation (needs internet)
 ```
 
@@ -322,6 +322,10 @@ were right as they stood and two needed a follow-up, done and tested:
   picked.
 - Older than these passes: a redirect to a name with no public address read as "moved". It is
   "dead" now, and such a host is not logged as checked.
+
+An eighth look, at those follow-ups, found one more wrong "down": when the DNS answer about a
+redirect's host was lost, the tool read as dead. A lost answer now reads as "not checked", and
+"this host has no address" is believed only when three resolvers say so clearly.
 
 The tests can no longer ask real DNS: a test that does fails.
 
