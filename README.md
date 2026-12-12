@@ -47,11 +47,12 @@ Video: _link added at submission_
 ### What "unavailable" means in the index, and the terms
 
 Wellknown's [status page](https://wellknown.network/docs/status) defines unavailable as two or more
-failed checks in a row with no success in the last 7 days. Its own checker obeys robots.txt, and a
-check it is not allowed to make counts as a failed one. So the label is right by the index's own
-rule, and Wellknown offers robots.txt as the way for a publisher to opt out. The trouble is what an
-agent reads into the word: "unavailable" sounds like "down", and for two out of three it is not. A
-separate label such as "closed to checks" would be true in both cases.
+failed checks in a row and no success in the last 7 days. Its checker obeys robots.txt, and in each
+listing's own check history a check that robots.txt forbade is recorded as a failed one, with the
+reason "disallowed by robots.txt" (150 of 150 in my sample). So the label is right by the index's
+own rule, and Wellknown offers robots.txt as the way for a publisher to opt out. The trouble is what
+an agent reads into the word: "unavailable" sounds like "down", and for two out of three it is not.
+A separate label such as "closed to checks" would be true in both cases.
 
 The index data is used under Wellknown's [terms](https://wellknown.network/terms): they allow
 querying, caching and re-serving it with credit to Wellknown, and mirroring the list inside the
