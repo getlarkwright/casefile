@@ -41,7 +41,7 @@ Video: _link added at submission_
 | Partner | What Casefile does with it |
 |---|---|
 | **Wellknown** | The whole census is built on the index: the paged list API gave the 15,814 unavailable MCP addresses. `diagnose_listing` reads one listing and Wellknown's own last checks and says whether they agree with a fresh diagnosis. `find_working_replacement` asks Wellknown's search for live tools, then says hello to each one before recommending it. Wellknown's own check records are also my independent answer sheet (see the evaluation). |
-| **BoxLite** | Planned host of the public fault lab: 20 tool addresses that are broken on purpose, in a BoxLite cloud box, so anyone can point Casefile at them. _Not live yet._ The checker itself does not run there. BoxLite's terms rule out probing systems you are not authorized to test, and a public checker is too close to that line, so the page, the JSON API and the MCP endpoint run on Larkwright's own server. |
+| **BoxLite** | Not used. BoxLite's terms rule out probing systems you are not authorized to test, and a public checker is too close to that line, so the page, the JSON API and the MCP endpoint run on Larkwright's own server. Hosting only the fault lab there was planned and then left out. |
 | **Sandcovery** | Not used, on purpose. Its terms do not allow probing other people's systems from its runtimes, and probing is what Casefile does. I would rather skip a prize than bend that. |
 
 ### What "unavailable" means in the index, and the terms
