@@ -87,6 +87,7 @@ h4 { font: 700 16px/1.3 var(--sans); margin: 0 0 6px; }
 .wk { border-top: 1px solid var(--rule); padding: 16px 24px 18px; font-size: 16px; }
 .problem { background: var(--sheet); border: 1px solid var(--broken); border-left-width: 10px; padding: 16px 20px; margin-top: 22px; display: none; }
 .problem.on { display: block; }
+.limits { color: var(--soft); font-size: 14.5px; max-width: 80ch; margin: 14px 0 0; }
 .wait { margin-top: 18px; color: var(--soft); display: none; }
 .wait.on { display: block; }
 
@@ -166,6 +167,7 @@ footer p { margin: 0 0 6px; max-width: 80ch; }
     <button id="go">Check it</button>
   </form>
   <div class="tries" id="tries"><span>Or open a recorded case:</span></div>
+  <p class="limits" id="limits">Each fresh check is logged: the time, your address and the address you asked about.</p>
   <p class="wait" id="wait" role="status"></p>
   <div class="problem" id="problem" role="alert"></div>
   <article class="case" id="case" aria-live="polite"></article>
@@ -242,7 +244,8 @@ Disallow: /api/
 
 <footer>
   <p>Listings and status labels come from the <a href="https://wellknown.network" rel="noopener">Wellknown index</a>. The diagnosis is Casefile's own.</p>
-  <p>Read-only. One robots.txt request per host, then one hello per tool address. If the hello is refused it tries the older transport once, and if the server stays silent it tries once more. No language model decides a verdict: code decides, and every claim carries the evidence it came from.</p>
+  <p>Read-only. A connection and a certificate check, one robots.txt request per host, then one hello per tool address. If the hello is refused it tries the older transport once, and if the server stays silent it tries once more. No language model decides a verdict: code decides, and every claim carries the evidence it came from.</p>
+  <p>Every request names itself as <code id="ua">Casefile</code>. To keep it out, add <code>User-agent: Casefile</code> and <code>Disallow: /</code> to your robots.txt. <a href="/bot">About the checker</a>.</p>
   <p>Built during Agent Stack 48, December 2026.</p>
 </footer>
 
@@ -371,7 +374,8 @@ Disallow: /api/
     const title = c.verdict === "down" ? "Down. " + c.cause.label + "." : (HEAD[c.verdict] || HEAD.unknown);
     v.append(el("h3", null, title), el("p", "addr", c.target), el("p", null, c.summary));
     if (extra && extra.recorded) v.append(el("p", "note", "Recorded on " + (c.checked_at || "").slice(0, 10) + ". Press Check it to run it again now."));
-    else v.append(el("p", "note", "Checked " + (c.cached ? "a moment ago" : "just now") + " in " + (c.took_ms / 1000).toFixed(1) + " seconds. Confidence: " + c.confidence + "."));
+    else if (c.stored) v.append(el("p", "note", c.stored + " Confidence: " + c.confidence + "."));
+    else v.append(el("p", "note", "Checked just now in " + (c.took_ms / 1000).toFixed(1) + " seconds. Confidence: " + c.confidence + "."));
     box.append(v);
 
     const cols = el("div", "cols"), a = el("div"), b = el("div");
@@ -466,6 +470,17 @@ Disallow: /api/
 
   // ---------------------------------------------------------------- start
   $("mcp-cmd").textContent = "claude mcp add --transport http casefile " + location.origin + "/mcp";
+  fetch("/api/limits").then((r) => r.json()).then((rules) => {
+    const say = [];
+    if (rules.host_gap_minutes) say.push("A host gets one fresh check every " + (rules.host_gap_minutes === 1 ? "minute" : rules.host_gap_minutes + " minutes")
+      + ", whoever asks. In between you get the stored result.");
+    if (rules.day_limit) say.push("The whole service makes at most " + num(rules.day_limit) + " fresh checks a day"
+      + (rules.caller_day_limit ? ", and one caller at most " + num(rules.caller_day_limit) + " of them." : "."));
+    say.push("Each fresh check is logged: the time, your address and the address you asked about.");
+    $("limits").textContent = say.join(" ");
+    if (rules.user_agent) $("ua").textContent = rules.user_agent;
+    if (rules.closed_because) problem(rules.closed_because);
+  }).catch(() => {});
   fetch("/data/summary.json").then((r) => r.json()).then(showCensus).catch(() => {
     $("asof").textContent = "The run totals could not be loaded. Checking a tool below still works.";
   });

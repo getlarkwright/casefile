@@ -26,6 +26,7 @@ import dns.rdatatype
 import httpx
 
 from . import USER_AGENT
+from . import guard as _guard
 from .guard import TargetError, require_public
 
 class LocalTrouble(RuntimeError):
@@ -488,6 +489,8 @@ def family_available(version: int) -> bool:
     """Can this host open IPv6 connections at all? (Many containers can't.)"""
     if version == 4:
         return True
+    if _guard.NO_IPV6:                               # this copy is told to stay on IPv4
+        return False
     try:
         s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
         try:

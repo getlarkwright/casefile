@@ -27,15 +27,21 @@ def fresh(monkeypatch):
     monkeypatch.setattr(server, "_chatter_limit", RateLimiter(per_key=90, global_limit=1500))
     monkeypatch.setattr(server, "_running", asyncio.Semaphore(server.MAX_RUNNING))
     monkeypatch.setattr(server, "_verifying", asyncio.Semaphore(3))
-    server._inflight.clear()
-    server._cases.clear()
-    server._hello_locks.clear()
-    server._hello_failed.clear()
+    # The rules on WHAT is checked are off here and switched on by the tests that are about them.
+    monkeypatch.setattr(server, "HOST_GAP", 0.0)
+    monkeypatch.setattr(server, "DAY_CHECKS", 100000)
+    monkeypatch.setattr(server, "CALLER_DAY", 100000)
+    monkeypatch.setattr(server, "UNTIL", None)
+    monkeypatch.setattr(server, "LAB_HOSTS", frozenset())
+    stores = (server._inflight, server._cases, server._hello_locks, server._hello_failed, server._last, server._going,
+              server._by_caller)
+    for store in stores:
+        store.clear()
+    server._day[:] = ["", 0]
     yield
-    server._inflight.clear()
-    server._cases.clear()
-    server._hello_locks.clear()
-    server._hello_failed.clear()
+    for store in stores:
+        store.clear()
+    server._day[:] = ["", 0]
 
 
 def fake_checks(monkeypatch, behave=None):
@@ -422,3 +428,409 @@ def test_what_the_proxy_sends_can_be_logged_for_the_person_deploying(monkeypatch
     with caplog.at_level(logging.INFO, logger="casefile"):
         assert asyncio.run(go()).text == "ok"
     assert any("peer=198.51.100.44" in m and "203.0.113.77" in m for m in caplog.messages)
+
+
+# ---------------------------------------------------------------- what is checked: one host, one day, an end date
+
+class Clock:
+    def __init__(self) -> None:
+        self.mono, self.wall = 5000.0, 1797076800.0
+
+    def tick(self, seconds: float) -> None:
+        self.mono += seconds
+        self.wall += seconds
+
+
+@pytest.fixture
+def log_lines():
+    """What Casefile's own logger wrote during the test."""
+    import logging
+    got: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            got.append(record.getMessage())
+    keep = Keep()
+    server.log.addHandler(keep)
+    yield got
+    server.log.removeHandler(keep)
+
+
+@pytest.fixture
+def rules(monkeypatch):
+    """The rules on what is checked, switched on, with clocks the test can move."""
+    clock = Clock()
+    monkeypatch.setattr(server, "HOST_GAP", 600.0)
+    monkeypatch.setattr(server, "_mono", lambda: clock.mono)
+    monkeypatch.setattr(server, "_wall", lambda: clock.wall)
+    return clock
+
+
+def test_a_host_gets_one_fresh_check_in_ten_minutes_whoever_asks(monkeypatch, rules):
+    seen = fake_checks(monkeypatch)
+    first = get("/api/diagnose", {"url": "https://tool.example.com/mcp"}, ip="203.0.113.1")
+    assert first.status_code == 200 and "cached" not in first.json()
+    again = get("/api/diagnose", {"url": "https://tool.example.com/mcp"}, ip="203.0.113.2")       # someone else, same address
+    assert again.status_code == 200 and again.json()["cached"] is True
+    assert "once every 10 minutes, whoever asks" in again.json()["stored"]
+    deep = get("/api/diagnose", {"url": "https://tool.example.com/mcp", "deep": "1"}, ip="203.0.113.3")
+    assert deep.status_code == 200 and deep.json()["cached"] is True                              # no second visit for "deep" either
+    other = get("/api/diagnose", {"url": "https://tool.example.com/other"}, ip="203.0.113.4")     # same host, another path
+    assert other.status_code == 429 and other.headers["retry-after"] == "600"
+    assert "tool.example.com was contacted in the last 10 minutes" in other.json()["error"]
+    assert len(seen) == 1
+
+    rules.tick(601)
+    later = get("/api/diagnose", {"url": "https://tool.example.com/other"}, ip="203.0.113.4")
+    assert later.status_code == 200 and "cached" not in later.json()
+    old = get("/api/diagnose", {"url": "https://tool.example.com/mcp"}, ip="203.0.113.5")         # host just taken again:
+    assert old.status_code == 200 and old.json()["cached"] is True                                # the earlier result, with its age
+    assert "10 minutes ago" in old.json()["stored"]
+    assert len(seen) == 2
+
+
+def test_the_rule_is_per_host_not_per_site(monkeypatch, rules):
+    seen = fake_checks(monkeypatch)
+    for i, host in enumerate(("a.example.com", "b.example.com", "example.com")):
+        assert get("/api/diagnose", {"url": f"https://{host}/mcp"}, ip=f"203.0.113.{i + 1}").status_code == 200
+    assert len(seen) == 3
+
+
+def test_our_own_fault_lab_is_counted_by_address(monkeypatch, rules):
+    monkeypatch.setattr(server, "LAB_HOSTS", frozenset({"lab.example.org"}))
+    seen = fake_checks(monkeypatch)
+    for fault in ("gone", "hang", "bad-json"):
+        assert get("/api/diagnose", {"url": f"https://lab.example.org/lab/{fault}/mcp"}).status_code == 200
+    again = get("/api/diagnose", {"url": "https://lab.example.org/lab/gone/mcp"})
+    assert again.status_code == 200 and again.json()["cached"] is True
+    assert len(seen) == 3
+
+
+def test_the_day_has_a_ceiling_and_then_stored_results_only(monkeypatch, rules):
+    monkeypatch.setattr(server, "DAY_CHECKS", 2)
+    seen = fake_checks(monkeypatch)
+    assert get("/api/diagnose", {"url": "https://one.example.com/mcp"}).status_code == 200
+    assert get("/api/diagnose", {"url": "https://two.example.com/mcp"}).status_code == 200
+    assert get("/api/limits", {}).json()["fresh_checks"] == "closed"
+    third = get("/api/diagnose", {"url": "https://three.example.com/mcp"})
+    assert third.status_code == 503 and third.json()["closed"] is True and "fresh checks are used up" in third.json()["error"]
+    rules.tick(3000)                                 # well past the ten minutes: still nothing fresh today
+    stored = get("/api/diagnose", {"url": "https://one.example.com/mcp"})
+    assert stored.status_code == 200 and stored.json()["cached"] is True
+    assert "50 minutes ago" in stored.json()["stored"] and "used up" in stored.json()["stored"]
+    assert len(seen) == 2
+
+    rules.tick(86400)                                # the next day (UTC)
+    assert get("/api/limits", {}).json()["fresh_checks"] == "open"
+    assert get("/api/diagnose", {"url": "https://three.example.com/mcp"}).status_code == 200
+    assert len(seen) == 3 and server._day[1] == 1
+
+
+def test_after_the_end_date_nothing_fresh_starts(monkeypatch, rules):
+    monkeypatch.setattr(server, "UNTIL", rules.wall + 100)
+    seen = fake_checks(monkeypatch)
+    asked = []
+
+    async def find_live(need, limit):
+        asked.append(need)
+        return []
+    monkeypatch.setattr(wellknown, "find_live", find_live)
+
+    assert get("/api/diagnose", {"url": "https://one.example.com/mcp"}).status_code == 200
+    rules.tick(200)
+    late = get("/api/diagnose", {"url": "https://two.example.com/mcp"})
+    assert late.status_code == 503 and "Live checks ended on" in late.json()["error"]
+    kept = get("/api/diagnose", {"url": "https://one.example.com/mcp"})
+    assert kept.status_code == 200 and kept.json()["cached"] is True and "Live checks ended" in kept.json()["stored"]
+    search = get("/api/replacement", {"need": "weather for a city"})
+    assert search.status_code == 503 and asked == []            # the index is not asked for candidates nobody could confirm
+    limits = get("/api/limits", {}).json()
+    assert limits["fresh_checks"] == "closed" and limits["until"].endswith("Z")
+    assert len(seen) == 1
+
+
+def test_every_fresh_check_writes_one_log_line(monkeypatch, rules, log_lines):
+    fake_checks(monkeypatch)
+    get("/api/diagnose", {"url": "https://tool.example.com/mcp"}, ip="203.0.113.77")
+    get("/api/diagnose", {"url": "https://tool.example.com/mcp"}, ip="203.0.113.78")              # stored: no visit, no line
+    get("/api/diagnose", {"url": "https://tool.example.com/x"}, ip="203.0.113.79")                # refused: no line
+    lines = [line for line in log_lines if line.startswith("fresh check")]
+    assert lines == ["fresh check: caller=203.0.113.77 target=https://tool.example.com/mcp"]
+
+
+def test_the_log_line_names_the_caller_our_proxy_saw(monkeypatch):
+    monkeypatch.setenv("CASEFILE_TRUST_PROXY", "1")
+
+    def scope(peer, forwarded=None):
+        headers = [(b"x-forwarded-for", forwarded.encode())] if forwarded else []
+        return {"client": (peer, 1234), "headers": headers}
+    assert server._address_of(scope("172.18.0.5", "9.9.9.9, 2001:db8::7")) == "2001:db8::7"       # the whole address, not the /64
+    assert server._address_of(scope("172.18.0.5", "9.9.9.9, ::ffff:203.0.113.4")) == "203.0.113.4"
+    assert server._address_of(scope("172.18.0.5", "x\nfresh check: caller=1.2.3.4")) == "unknown"  # never free text in the log
+    assert server._address_of({"headers": []}) == "unknown"
+
+
+def test_a_redirect_cannot_lead_a_check_to_a_host_that_was_just_checked(rules):
+    import contextvars
+    from casefile import checks
+    from casefile.guard import parse_target
+    assert checks.VISIT is server._visit
+    server._take(parse_target("https://busy.example.net/mcp"))            # someone had this host checked a moment ago
+
+    def one_check():
+        server._take(parse_target("https://start.example.com/mcp"))
+        assert server._visit(parse_target("https://start.example.com/login")) == ""       # its own host
+        assert "a few minutes ago" in server._visit(parse_target("https://busy.example.net/mcp"))     # not twice in ten minutes
+        assert server._visit(parse_target("https://free.example.org/mcp")) == ""          # free: it now counts as checked
+        assert server._visit(parse_target("https://free.example.org/again")) == ""        # this same check may stay there
+    contextvars.copy_context().run(one_check)
+
+    with pytest.raises(server.HostWait):                                  # and nobody else gets a fresh check of it now
+        server._take(parse_target("https://free.example.org/other"))
+    rules.tick(601)
+    server._take(parse_target("https://free.example.org/other"))
+
+
+def test_two_callers_at_the_same_moment_get_one_check_between_them(monkeypatch, rules):
+    async def go():
+        release = asyncio.Event()
+
+        async def wait(_url):
+            await release.wait()
+        seen = fake_checks(monkeypatch, wait)
+        async with client("203.0.113.1") as a, client("203.0.113.2") as b:
+            first = asyncio.ensure_future(a.get("/api/diagnose", params={"url": "https://tool.example.com/mcp"}))
+            await asyncio.sleep(0.05)
+            same = await b.get("/api/diagnose", params={"url": "https://tool.example.com/mcp"})
+            assert same.status_code == 503 and "being checked right now" in same.json()["error"]
+            other = await b.get("/api/diagnose", params={"url": "https://tool.example.com/other"})
+            assert other.status_code == 429
+            release.set()
+            assert (await first).status_code == 200
+            after = await b.get("/api/diagnose", params={"url": "https://tool.example.com/mcp"})
+            assert after.status_code == 200 and after.json()["cached"] is True
+        assert len(seen) == 1 and server._going == set()
+    asyncio.run(go())
+
+
+def test_a_check_that_fails_still_counts_for_its_host(monkeypatch, rules):
+    async def boom(_url):
+        raise RuntimeError("no")
+    seen = fake_checks(monkeypatch, boom)
+    assert get("/api/diagnose", {"url": "https://tool.example.com/mcp"}).status_code == 502
+    assert get("/api/diagnose", {"url": "https://tool.example.com/mcp"}).status_code == 429      # it was contacted: not again so soon
+    assert len(seen) == 1 and server._going == set()
+
+
+def test_a_refused_check_does_not_use_up_the_host(monkeypatch, rules):
+    monkeypatch.setattr(server, "_check_limit", RateLimiter(per_key=1, global_limit=60))
+    seen = fake_checks(monkeypatch)
+    assert get("/api/diagnose", {"url": "https://one.example.com/mcp"}, ip="203.0.113.1").status_code == 200
+    assert get("/api/diagnose", {"url": "https://two.example.com/mcp"}, ip="203.0.113.1").status_code == 429     # caller's minute is used up
+    assert get("/api/diagnose", {"url": "https://two.example.com/mcp"}, ip="203.0.113.2").status_code == 200     # the host is still free
+    assert len(seen) == 2 and server._day[1] == 2
+
+
+def test_candidates_on_a_host_that_was_just_checked_are_not_contacted(monkeypatch, rules):
+    from casefile.guard import parse_target
+    seen = fake_checks(monkeypatch)
+    server._take(parse_target("https://shared.example.com/someone-else/mcp"))
+    got = asyncio.run(server._hello("https://shared.example.com/tool/mcp"))
+    assert isinstance(got, str) and got.startswith("Not checked now") and seen == []
+    assert server._hello_failed == {}                # a rule said "not now": that is not a failure of the candidate
+    shown = asyncio.run(server._verify({"endpoint": "https://shared.example.com/tool/mcp", "handle": "tool"}))
+    assert shown["verified"] is False and shown["verdict"] == "not_checked" and "contacted in the last 10 minutes" in shown["answer"]
+
+
+def test_a_search_reuses_a_diagnosis_made_a_moment_ago(monkeypatch, rules):
+    seen = fake_checks(monkeypatch)
+    assert get("/api/diagnose", {"url": "https://tool.example.com/mcp"}).status_code == 200
+    got = asyncio.run(server._hello("https://tool.example.com/mcp"))
+    assert isinstance(got, dict) and got["verdict"] == "up" and len(seen) == 1
+
+
+def test_an_agent_is_told_in_words_when_checks_are_closed(monkeypatch, rules):
+    from mcp.server.mcpserver.exceptions import ToolError
+    monkeypatch.setattr(server, "UNTIL", rules.wall - 1)
+    fake_checks(monkeypatch)
+    with pytest.raises(ToolError, match="Live checks ended on"):
+        asyncio.run(server._for_agent(server.diagnose("https://tool.example.com/mcp")))
+    with pytest.raises(ToolError, match="Live checks ended on"):
+        asyncio.run(server._for_agent(server.find_replacement("weather for a city")))
+
+
+@pytest.mark.parametrize("text, ok", [("2026-12-20T00:00:00Z", True), ("2026-12-20T00:00:00+00:00", True), ("2026-12-20", True),
+                                      ("", None), ("soon", False), ("20/12/2026", False)])
+def test_the_end_date_is_read_or_the_server_does_not_start(text, ok):
+    if ok is False:
+        with pytest.raises(ValueError):
+            server._until(text)
+    elif ok is None:
+        assert server._until(text) is None
+    else:
+        assert server._until(text) == 1797724800.0              # midnight UTC, 20 December 2026
+
+
+def test_the_page_can_read_the_rules_it_runs_under(rules):
+    r = get("/api/limits", {})
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    assert r.json() == {"fresh_checks": "open", "closed_because": "", "host_gap_minutes": 10, "day_limit": 100000,
+                        "caller_day_limit": 100000, "until": None, "user_agent": server.USER_AGENT}
+
+
+def test_the_owner_of_a_checked_server_can_read_what_casefile_is(monkeypatch, rules):
+    monkeypatch.setattr(server, "CONTACT", "abuse@example.org")
+    r = get("/bot", {})
+    assert r.status_code == 200 and "User-agent: Casefile" in r.text and "Disallow: /" in r.text
+    assert "once every 10 minutes" in r.text and server.USER_AGENT in r.text
+    assert 'href="mailto:abuse@example.org"' in r.text and "{{" not in r.text
+    assert "<script" not in r.text and "default-src 'none'" in r.headers["content-security-policy"]
+
+
+@pytest.mark.parametrize("contact", ['x"><script>alert(1)</script>@example.org', "javascript:alert(1)", "http://example.org/",
+                                     "https://example.org/a b", "a@b", ""])
+def test_a_contact_that_is_not_a_plain_address_shows_nothing(monkeypatch, contact):
+    monkeypatch.setattr(server, "CONTACT", contact)
+    assert server._contact_line() == ""
+    assert "script>alert" not in get("/bot", {}).text
+
+
+def test_the_main_page_says_checks_are_logged_and_how_to_stay_out():
+    r = get("/", {})
+    assert "Each fresh check is logged: the time, your address and the address you asked about." in r.text
+    assert "User-agent: Casefile" in r.text and 'href="/bot"' in r.text
+
+
+def test_an_address_on_a_network_we_stay_out_of_is_refused_before_anything_is_spent(monkeypatch, rules):
+    from casefile import guard
+    monkeypatch.setattr(guard, "STAY_OUT", guard.load_stay_out("93.184.216.0/24", ""))
+    seen = fake_checks(monkeypatch)
+    r = get("/api/diagnose", {"url": "https://93.184.216.34/mcp"})
+    assert r.status_code == 400 and "stays out of" in r.json()["error"]
+    assert seen == [] and server._day[1] == 0 and server._last == {}
+
+
+def test_the_host_rule_reaches_into_a_running_check(monkeypatch, rules):
+    """The real investigation, on a faked network: the tool redirects to another host."""
+    from casefile import checks, netio
+    from casefile.guard import parse_target
+    calls = []
+
+    async def dns_fast(host):
+        return checks.result("dns", "ok", "resolves", [], "", {"addresses_v4": ["93.184.216.34"], "addresses_v6": [], "resolvers": {}})
+
+    async def resolve(host):
+        return ["93.184.216.34"], [], []
+
+    async def fake_request(host, ip, scheme, path, **kw):
+        calls.append(f"{host}{path}")
+        if path == "/robots.txt":
+            return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=404, at="t")
+        if host.startswith("tool"):
+            return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=307, at="t",
+                                    headers={"location": "https://" + host.replace("tool", "new", 1) + "/mcp"})
+        return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=200, at="t", headers={"content-type": "application/json"},
+                                body_text='{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},'
+                                          '"serverInfo":{"name":"x","version":"1"}}}')
+    monkeypatch.setattr(checks, "check_dns_fast", dns_fast)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+
+    server._take(parse_target("https://new.example.net/elsewhere"))      # someone had the redirect's target checked a moment ago
+    stopped = asyncio.run(server._hello("https://tool.example.net/mcp"))
+    assert stopped["cause"]["code"] == "redirect_wait" and stopped["verdict"] == "unknown"
+    assert not any(c.startswith("new.example.net") for c in calls)       # the busy host got nothing, not even a robots.txt request
+
+    followed = asyncio.run(server._hello("https://tool.example.org/mcp"))                # this one redirects to a free host
+    assert followed["cause"]["code"] == "moved" and "new.example.org/mcp" in calls
+    with pytest.raises(server.HostWait):                                 # which now counts as checked, for everyone
+        server._take(parse_target("https://new.example.org/other"))
+
+
+def test_no_id_is_used_twice_on_the_page():
+    import collections
+    import re
+    page = (server.WEB / "index.html").read_text(encoding="utf-8")
+    twice = [name for name, n in collections.Counter(re.findall(r'\bid="([^"]+)"', page)).items() if n > 1]
+    assert twice == []                               # a second "rules" once sent the census list to the wrong place
+
+
+def test_deep_can_be_switched_off_and_says_so(monkeypatch):
+    asked = []
+
+    async def fake(raw_target, include_regions=True, mode="site", fast=False, cache=None, hello_budget=None):
+        asked.append(include_regions)
+        return case_for(raw_target)
+    monkeypatch.setattr(server, "investigate", fake)
+    monkeypatch.setattr(server, "DEEP_OK", False)
+    r = get("/api/diagnose", {"url": "https://tool.example.com/mcp", "deep": "1"})
+    assert r.status_code == 200 and asked == [False]
+    assert "does not run the other-regions test" in " ".join(r.json()["warnings"])
+
+
+# ---------------------------------------------------------------- round 5 of the review
+
+def test_a_check_is_sent_on_to_three_other_hosts_at_most_and_each_one_is_logged_and_counted(rules, log_lines):
+    import contextvars
+    from casefile.guard import parse_target
+
+    def one_check():
+        server._take(parse_target("https://start.example.com/mcp"))
+        for i in range(3):
+            assert server._visit(parse_target(f"https://hop{i}.example.net/x")) == ""
+        assert "three other hosts" in server._visit(parse_target("https://hop3.example.net/x"))
+        assert server._visit(parse_target("https://hop1.example.net/again")) == ""       # one it already went to
+    contextvars.copy_context().run(one_check)
+    lines = [line for line in log_lines if line.startswith("fresh check")]
+    assert len(lines) == 4 and lines[0].endswith("target=https://start.example.com/mcp")
+    assert lines[2] == "fresh check: caller=local target=https://hop1.example.net/x (a redirect led here)"
+    assert server._day[1] == 4 and "hop3.example.net" not in server._last
+
+
+def test_one_caller_cannot_use_up_everyones_day(monkeypatch, rules):
+    monkeypatch.setattr(server, "CALLER_DAY", 2)
+    seen = fake_checks(monkeypatch)
+    asked = []
+
+    async def find_live(need, limit):
+        asked.append(need)
+        return []
+    monkeypatch.setattr(wellknown, "find_live", find_live)
+    me, you = "203.0.113.1", "203.0.113.2"
+    assert get("/api/diagnose", {"url": "https://one.example.com/mcp"}, ip=me).status_code == 200
+    assert get("/api/diagnose", {"url": "https://two.example.com/mcp"}, ip=me).status_code == 200
+    third = get("/api/diagnose", {"url": "https://three.example.com/mcp"}, ip=me)
+    assert third.status_code == 429 and "today's share of fresh checks (2 for one caller)" in third.json()["error"]
+    assert third.headers["retry-after"] == "43200"               # the test clock stands at noon UTC
+    assert get("/api/replacement", {"need": "weather for a city"}, ip=me).status_code == 429 and asked == []
+    kept = get("/api/diagnose", {"url": "https://one.example.com/mcp"}, ip=me)
+    assert kept.status_code == 200 and kept.json()["cached"] is True
+    assert get("/api/limits", {}, ip=me).json()["fresh_checks"] == "closed"
+    assert get("/api/limits", {}, ip=you).json()["fresh_checks"] == "open"
+    assert get("/api/diagnose", {"url": "https://three.example.com/mcp"}, ip=you).status_code == 200     # nobody else is held up
+    assert len(seen) == 3
+    rules.tick(86400)
+    assert get("/api/diagnose", {"url": "https://four.example.com/mcp"}, ip=me).status_code == 200       # a new day, a new share
+
+
+def test_a_direct_question_gets_the_hello_a_search_made_a_moment_ago(monkeypatch, rules):
+    seen = fake_checks(monkeypatch)
+    assert isinstance(asyncio.run(server._hello("https://tool.example.com/mcp")), dict)
+    r = get("/api/diagnose", {"url": "https://tool.example.com/mcp"})
+    assert r.status_code == 200 and r.json()["cached"] is True and len(seen) == 1
+
+
+def test_the_log_line_does_not_depend_on_how_the_server_is_started():
+    import logging
+    assert server.log.level == logging.INFO
+    server._log_to_stderr()                                     # asking twice adds nothing
+    assert sum(1 for h in server.log.handlers if getattr(h, "casefile", False)) == 1
+    assert server.log.propagate is False                        # the MCP SDK's root handler would print each line again
+
+
+def test_the_about_page_lists_everything_a_check_sends(monkeypatch):
+    monkeypatch.setattr(server, "DEEP_OK", True)
+    full = get("/bot", {}).text
+    assert "a connection and a certificate check on port 443" in full and "Globalping" in full and "{{" not in full
+    monkeypatch.setattr(server, "DEEP_OK", False)
+    assert "Globalping" not in get("/bot", {}).text

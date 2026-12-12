@@ -745,3 +745,194 @@ def test_robots_txt_with_a_relative_redirect_is_followed_on_the_same_host(monkey
     r = asyncio.run(checks._fetch_robots_once(target, "93.184.216.34"))
     assert calls == ["tool.example.com/robots.txt", "tool.example.com/login"]           # same host, no stranger
     assert checks.judge_robots(target, r)["data"]["state"] == "allow"                   # a sign-in page holds no rules
+
+
+# ---------------------------------------------------------------- networks a hosted checker stays out of
+
+def test_stay_out_networks_are_read_or_the_start_fails():
+    nets = guard.load_stay_out("203.0.113.7, 198.51.100.0/24 ,", "")
+    assert [str(n) for n in nets] == ["203.0.113.7/32", "198.51.100.0/24"]
+    assert guard.load_stay_out("", "") == ()
+    for bad in ("not-an-address", "203.0.113.7/99", "203.0.113.7/24"):       # the last one has host bits set: a typo
+        with pytest.raises(ValueError):
+            guard.load_stay_out(bad, "")
+    for bad in ("../../etc/passwd", "oracle cloud", "a/b", "ｏracle"):
+        with pytest.raises(ValueError):
+            guard.load_stay_out("", bad)
+    with pytest.raises(OSError):                     # a list that does not exist is not "no list"
+        guard.load_stay_out("", "no-such-list")
+
+
+def test_the_oracle_cloud_list_is_sane():
+    import ipaddress
+    nets = guard.load_stay_out("", "oracle-cloud")
+    assert len(nets) > 500
+    assert all(n.version == 4 and n.prefixlen >= 12 and not n.is_private for n in nets)
+    assert any(ipaddress.ip_address("129.213.64.0") in n for n in nets)         # the start of one of Oracle's us-ashburn blocks
+    assert not any(ipaddress.ip_address(a) in n for n in nets for a in ("1.1.1.1", "8.8.8.8", "9.9.9.9"))
+
+
+def test_no_socket_opens_to_a_network_we_stay_out_of(monkeypatch):
+    monkeypatch.setattr(guard, "STAY_OUT", guard.load_stay_out("93.184.216.0/24", ""))
+    for addr in ("93.184.216.34", "::ffff:93.184.216.34"):
+        with pytest.raises(guard.TargetError, match="stays out of"):
+            guard.require_public(addr)
+    assert guard.require_public("1.1.1.1") == "1.1.1.1"
+    with pytest.raises(guard.TargetError):           # and the old rule still holds
+        guard.require_public("10.0.0.1")
+
+    async def go():
+        with pytest.raises(guard.TargetError, match="stays out of"):
+            await netio.tcp_connect("93.184.216.34", 443)
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("about, shown", [
+    ("https://casefile.example.org/bot", "Casefile/{v} (+https://casefile.example.org/bot)"),
+    ("  https://casefile.example.org  ", "Casefile/{v} (+https://casefile.example.org)"),
+    ("", "Casefile/{v}"), ("http://casefile.example.org/bot", "Casefile/{v}"),
+    ("https://casefile.example.org/bot\r\nX-Injected: 1", "Casefile/{v}"), ("https://casefile.example.org/a b", "Casefile/{v}"),
+    ("https://casefile.example.org/bot?x=1", "Casefile/{v}"), ("https://exa(mple).org/", "Casefile/{v}"),
+    ("https://casefile.example.org/" + "a" * 80, "Casefile/{v}")])
+def test_the_user_agent_takes_only_a_plain_https_address(about, shown):
+    import casefile
+    assert casefile.user_agent(about) == shown.format(v=casefile.__version__)
+
+
+# ---------------------------------------------------------------- a redirect to another host, under the hosted server's rule
+
+def test_a_redirect_to_a_host_we_may_not_visit_now_is_not_followed_and_not_called_down(monkeypatch):
+    asked = []
+    monkeypatch.setattr(checks, "VISIT", lambda target: asked.append(target.host) or "That host was contacted a moment ago")
+    calls, case = hello_through(monkeypatch, "https://tool.example.com/mcp", "https://other.example.net/mcp")
+    assert asked == ["other.example.net"] and "That host was contacted a moment ago" in case["summary"]
+    assert not any("other.example.net" in c for c in calls)                  # not even its robots.txt
+    assert case["cause"]["code"] == "redirect_wait" and case["cause"]["group"] == "not_checked"
+    assert case["verdict"] == "unknown"
+
+
+def test_a_redirect_within_the_host_does_not_ask(monkeypatch):
+    asked = []
+    monkeypatch.setattr(checks, "VISIT", lambda target: asked.append(target.host) or "no")
+    calls, case = hello_through(monkeypatch, "https://tool.example.com/mcp", "/v2/mcp")
+    assert asked == [] and case["cause"]["code"] == "moved"                  # followed as before, and found answering
+
+
+def test_a_redirect_to_another_host_is_followed_when_the_rule_allows(monkeypatch):
+    monkeypatch.setattr(checks, "VISIT", lambda target: "")
+    calls, case = hello_through(monkeypatch, "https://tool.example.com/mcp", "https://other.example.net/mcp")
+    assert any("other.example.net/mcp" in c for c in calls) and case["cause"]["code"] == "moved"
+
+
+def test_a_robots_redirect_to_a_host_we_may_not_visit_now_means_stay_out(monkeypatch):
+    calls = []
+
+    async def fake_request(host, ip, scheme, path, **kw):
+        calls.append(f"{host}{path}")
+        return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=301,
+                                headers={"location": "https://www.example.net/robots.txt"}, at="t")
+
+    async def resolve(host):
+        return ["93.184.216.35"], [], []
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    monkeypatch.setattr(checks, "VISIT", lambda target: "not now")
+    target = guard.parse_target("https://tool.example.com/mcp")
+    r = asyncio.run(checks._fetch_robots_once(target, "93.184.216.34"))
+    assert calls == ["tool.example.com/robots.txt"]                                     # the other host was not asked
+    assert checks.judge_robots(target, r)["data"]["state"] == "later"                   # rules not read this time: stay out
+
+
+def test_a_tool_whose_robots_txt_sits_on_a_host_we_may_not_visit_now_is_not_checked(monkeypatch):
+    from casefile import triage
+    calls = []
+
+    async def dns_fast(host):
+        return checks.result("dns", "ok", "resolves", [], "", {"addresses_v4": ["93.184.216.34"], "addresses_v6": [], "resolvers": {}})
+
+    async def resolve(host):
+        return ["93.184.216.34"], [], []
+
+    async def fake_request(host, ip, scheme, path, **kw):
+        calls.append(f"{kw.get('method', 'GET')} {host}{path}")
+        if path == "/robots.txt":
+            return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=301,
+                                    headers={"location": "https://example.net/robots.txt"}, at="t")
+        raise AssertionError("the tool itself must not be contacted")
+    monkeypatch.setattr(checks, "check_dns_fast", dns_fast)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    monkeypatch.setattr(checks, "VISIT", lambda target: "not now")
+    case = asyncio.run(triage.investigate("https://mcp.example.net/mcp", include_regions=False, mode="mcp", fast=True))
+    assert calls == ["GET mcp.example.net/robots.txt"]
+    assert case["verdict"] == "unknown" and case["cause"]["code"] == "redirect_wait"
+    assert "did not go there this time" in case["cause"]["label"]
+
+
+@pytest.mark.parametrize("state, allowed", [("allow", True), (None, True), ("disallow", False), ("error", False),
+                                            ("unreachable", False), ("elsewhere", False), ("later", False)])
+def test_other_regions_are_asked_only_where_robots_let_us_in(state, allowed):
+    from casefile import triage
+    layers = {"robots": {"data": {"state": state} if state else {}}}
+    assert triage.regions_allowed(layers) is allowed
+    assert triage.regions_allowed({}) is True        # robots.txt was never reached (the server does not accept connections)
+
+
+# ---------------------------------------------------------------- round 5 of the review
+
+@pytest.mark.parametrize("typed, host", [
+    ("https://[2001:4860:4860::8888]/mcp", "2001:4860:4860::8888"),
+    ("https://[2001:4860:4860:0:0:0:0:8888]/mcp", "2001:4860:4860::8888"),
+    ("https://[2001:4860:4860:0000:0000:0000:0000:8888]/mcp", "2001:4860:4860::8888"),
+    ("https://[2001:4860:4860::0:8888]:443/mcp", "2001:4860:4860::8888"),
+    ("https://[2001:4860:4860::8888].:443/mcp", None),
+    ("https://[::ffff:93.184.216.34]/mcp", "93.184.216.34"),
+    ("https://[::ffff:5db8:d822]/mcp", "93.184.216.34"),
+    ("https://[0:0:0:0:0:ffff:5db8:d822]/mcp", "93.184.216.34"),
+    ("https://93.184.216.34/mcp", "93.184.216.34"),
+])
+def test_one_address_has_one_spelling(monkeypatch, typed, host):
+    """Eight spellings of one address once got eight fresh checks."""
+    monkeypatch.setattr(guard, "NO_IPV6", False)
+    if host is None:
+        with pytest.raises(TargetError):
+            guard.parse_target(typed)
+        return
+    target = guard.parse_target(typed)
+    assert target.host == host and target.is_ip
+    assert target.url == ("https://[" + host + "]/mcp" if ":" in host else "https://" + host + "/mcp")
+    assert checks.redirect_target("https://tool.example.com/mcp", typed).host == host       # a redirect is read the same way
+
+
+def test_a_stay_out_list_without_ipv6_blocks_means_no_ipv6_at_all(monkeypatch):
+    oracle = guard.load_stay_out("", "oracle-cloud")
+    assert guard.no_ipv6("", oracle) is True                    # Oracle publishes IPv4 blocks only
+    assert guard.no_ipv6("", ()) is False and guard.no_ipv6("1", ()) is True
+    assert guard.no_ipv6("", guard.load_stay_out("203.0.113.0/24, 2001:db8::/32", "")) is False
+
+    monkeypatch.setattr(guard, "NO_IPV6", True)
+    assert guard.stays_out_of("2001:4860:4860::8888") is True and guard.stays_out_of("8.8.8.8") is False
+    with pytest.raises(TargetError, match="stays out of"):
+        guard.require_public("2001:4860:4860::8888")
+    with pytest.raises(TargetError, match="IPv6 addresses are not checked here"):
+        guard.parse_target("https://[2001:4860:4860::8888]/mcp")
+    assert guard.parse_target("https://[::ffff:93.184.216.34]/mcp").host == "93.184.216.34"     # that one is IPv4
+    assert netio.family_available(6) is False and netio.family_available(4) is True
+
+
+def test_port_80_is_never_tried_where_only_https_is_checked(monkeypatch):
+    from casefile import triage
+    monkeypatch.setattr(guard, "HTTPS_ONLY", False)
+    assert triage.connect_ports(443) == (443, 80)
+    monkeypatch.setattr(guard, "HTTPS_ONLY", True)
+    assert triage.connect_ports(443) == (443,)
+
+    tried = []
+
+    async def connect(ip, port, **kw):
+        from types import SimpleNamespace
+        tried.append(port)
+        return SimpleNamespace(ip=ip, port=port, state="open", ms=1, detail="", at="t")
+    monkeypatch.setattr(netio, "tcp_connect", connect)
+    asyncio.run(checks.check_connect(["93.184.216.34"], ports=triage.connect_ports(443), need=443))
+    assert tried == [443]

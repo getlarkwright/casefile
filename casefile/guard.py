@@ -21,6 +21,54 @@ ALLOWED_PORTS = (80, 443)
 # would look "down". With CASEFILE_HTTPS_ONLY=1 such an address is refused with a plain message instead.
 HTTPS_ONLY = os.environ.get("CASEFILE_HTTPS_ONLY", "") == "1"
 
+
+def load_stay_out(nets: str, lists: str) -> tuple:
+    """Networks this deployment never contacts, on top of everything that is not public.
+
+    `nets` is a comma list of addresses or CIDR blocks (CASEFILE_DENY_NETS), for example the
+    server's own public address. `lists` names lists that ship with the code (CASEFILE_DENY), for
+    example "oracle-cloud" for a checker hosted on Oracle Cloud, whose terms are strictest about
+    its own network. A value that cannot be read stops the start: a typo must not mean "no list".
+    """
+    out = []
+    for part in (p.strip() for p in nets.split(",")):
+        if part:
+            out.append(ipaddress.ip_network(part))  # strict: "1.2.3.4/24" is a typo, not a wish for the whole block
+    for name in (n.strip() for n in lists.split(",")):
+        if not name:
+            continue
+        if not name.replace("-", "").isalnum() or not name.isascii():
+            raise ValueError(f"bad stay-out list name: {name!r}")
+        path = os.path.join(os.path.dirname(__file__), "deny", name + ".txt")
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.split("#", 1)[0].strip()
+                if line:
+                    out.append(ipaddress.ip_network(line))
+    return tuple(out)
+
+
+STAY_OUT = load_stay_out(os.environ.get("CASEFILE_DENY_NETS", ""), os.environ.get("CASEFILE_DENY", ""))
+# A stay-out list that names only IPv4 blocks cannot vouch for any IPv6 address (Oracle publishes
+# no IPv6 list). So while such a list is set, or when asked (CASEFILE_NO_IPV6=1), IPv6 is not used.
+def no_ipv6(asked: str, stay_out: tuple) -> bool:
+    return asked == "1" or (bool(stay_out) and not any(net.version == 6 for net in stay_out))
+
+
+NO_IPV6 = no_ipv6(os.environ.get("CASEFILE_NO_IPV6", ""), STAY_OUT)
+
+
+def stays_out_of(addr: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if NO_IPV6 and ip.version == 6:
+        return True
+    return any(ip.version == net.version and ip in net for net in STAY_OUT)
+
 # Names that only make sense inside a private network.
 _BLOCKED_SUFFIXES = (
     ".local", ".localhost", ".internal", ".intranet", ".lan", ".home", ".corp",
@@ -114,16 +162,20 @@ def parse_target(raw: str) -> Target:
     if any(ord(c) < 0x21 or ord(c) == 0x7F for c in path):
         raise TargetError("path has control characters")
 
-    # IP literal?
+    # IP literal? One address has many spellings ([2001:db8::1], [2001:db8:0:0:0:0:0:1], [::ffff:1.2.3.4]).
+    # It is kept in one, so that every rule that counts by host counts one host.
     try:
-        ipaddress.ip_address(host)
-        literal = True
+        literal = ipaddress.ip_address(host)
     except ValueError:
-        literal = False
-    if literal:
+        literal = None
+    if literal is not None:
         if not is_public_ip(host):
             raise TargetError("private, local or reserved addresses are not checked")
-        return Target(host=host, is_ip=True, scheme=scheme, path=path, original=raw)
+        if literal.version == 6 and literal.ipv4_mapped is not None:
+            literal = literal.ipv4_mapped
+        if NO_IPV6 and literal.version == 6:
+            raise TargetError("IPv6 addresses are not checked here")
+        return Target(host=str(literal), is_ip=True, scheme=scheme, path=path, original=raw)
 
     try:
         host = host.encode("idna").decode("ascii").lower()
@@ -143,6 +195,8 @@ def require_public(addr: str) -> str:
     """Last check before any socket connects."""
     if not is_public_ip(addr):
         raise TargetError(f"refusing to connect to non-public address {addr}")
+    if stays_out_of(addr):
+        raise TargetError("that address is on a network this checker stays out of")
     return addr
 
 

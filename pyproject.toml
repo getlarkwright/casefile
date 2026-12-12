@@ -25,7 +25,7 @@ build-backend = "setuptools.build_meta"
 packages = ["casefile", "casefile.web"]
 
 [tool.setuptools.package-data]
-casefile = ["web/*"]
+casefile = ["web/*", "deny/*.txt"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

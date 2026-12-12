@@ -49,6 +49,13 @@ def OFF_LIMITS(_target: Target) -> bool:
     return False
 
 
+def VISIT(_target: Target) -> str:
+    """May this check go on to another host, one that a redirect names? Empty means yes; otherwise the
+    words say why not. Alone, the checker always may. The hosted server answers with its rules: a host
+    is contacted once in ten minutes, whoever asks, and one check is sent on to three other hosts at most."""
+    return ""
+
+
 def quoted(text: object, cap: int) -> str:
     """Someone else's words, marked as theirs: cleaned, capped, and inside quotes they cannot close."""
     return "'" + netio.clean(text, cap).replace("'", "\u2019").replace('"', "\u201d") + "'"
@@ -1038,6 +1045,11 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
             if OFF_LIMITS(nxt):
                 code, sentence = "redirect_dead", "It redirects to this checker's own address, which we do not follow."
                 break
+            why_not = VISIT(nxt) if nxt.host != cur.host else ""
+            if why_not:
+                code = "redirect_wait"
+                sentence = f"It redirects to {quoted(nxt.host, 120)}. {why_not}, so the redirect was not followed."
+                break
             closed = await gate(nxt) if gate is not None else ""
             if closed:
                 code, moved_to = "moved_closed", netio.clean(nxt.url, 300)
@@ -1076,6 +1088,8 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
             if root.status < 400 and code in ("gone", "not_mcp"):
                 sentence += " The site's front page still loads, so the server is fine and only the tool address is gone."
 
+    if code == "redirect_wait":
+        return result("mcp", "skip", sentence, evidence, "", data)
     if code == "moved_closed":
         return result("mcp", "warn", sentence, evidence, "the tool's publisher (update the listed address)", data)
     if code in ALIVE_CODES and moved:
@@ -1150,6 +1164,9 @@ async def _fetch_robots_once(target: Target, ip: str | None) -> "netio.HttpResul
             if OFF_LIMITS(nxt):
                 r.unfollowed, r.unfollowed_why = netio.clean(nxt.url, 200), "unread"
                 break
+            if nxt.host != cur.host and VISIT(nxt):             # that host had its check a moment ago, or this check went far enough
+                r.unfollowed, r.unfollowed_why = netio.clean(nxt.url, 200), "later"
+                break
             if nxt.host != cur.host and nxt.path.split("?", 1)[0] != "/robots.txt":
                 may = await _may_fetch(nxt)
                 if may != "yes":
@@ -1203,6 +1220,13 @@ def judge_robots(target: Target, r: "netio.HttpResult | None") -> dict:
                       [ev(src, f"HTTP {r.status}, redirect to {quoted(r.unfollowed, 200)} "
                                "(not fetched: that site's own robots.txt closes the page)", r.at)],
                       "", {"state": "allow", "status": r.status, "wk_allowed": True})
+    if r.unfollowed and r.unfollowed_why == "later":
+        return result("robots", "unknown",
+                      "robots.txt redirects to another host, and this checker did not go there this time: it contacts "
+                      "a host once in ten minutes and follows one check to three other hosts at most. "
+                      "The rules were not read, so we stay out.",
+                      [ev(src, f"HTTP {r.status}, redirect to {quoted(r.unfollowed, 200)} (not followed this time)", r.at)],
+                      "", {"state": "later", "status": r.status})
     if r.unfollowed:
         return result("robots", "unknown",
                       "robots.txt redirects to a page that a checker may not fetch. "
@@ -1240,6 +1264,13 @@ def rules_unread(final: str) -> dict:
     return result(final, "skip",
                   "Not contacted: its robots.txt redirects to a page a checker may not fetch, so the rules cannot be read and we stay out.",
                   [], "the tool's owner (robots.txt)", {"code": "robots_elsewhere", "status": None, "hops": []})
+
+
+def rules_later(final: str) -> dict:
+    return result(final, "skip",
+                  "Not contacted: its robots.txt redirects to another host, and this checker did not go there this "
+                  "time. The rules were not read, so we stay out.",
+                  [], "", {"code": "redirect_wait", "status": None, "hops": []})
 
 
 def from_robots_failure(final: str, rr: "netio.HttpResult | None") -> dict:

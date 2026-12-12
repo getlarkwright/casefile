@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from . import causes, checks, netio
+from . import causes, checks, guard, netio
 from .guard import Target, is_public_ip, parse_target
 
 LOWER = ["registration", "dns", "routing", "connect", "tls"]
@@ -81,6 +81,17 @@ def _verdict(layers: dict[str, dict], final: str) -> tuple[str, str | None]:
     return "unknown", None
 
 
+def connect_ports(need: int) -> tuple[int, ...]:
+    """The ports the connection check tries. Where only https is checked, port 80 is never touched."""
+    return (need,) if guard.HTTPS_ONLY else (443, 80)
+
+
+def regions_allowed(L: dict) -> bool:
+    """Probes in other regions are asked only where this checker itself was let in: a robots.txt that
+    closes the address, or that could not be read, keeps them out too."""
+    return L.get("robots", {}).get("data", {}).get("state") in (None, "allow")
+
+
 async def investigate(raw_target: str, include_regions: bool = True, mode: str = "site",
                       fast: bool = False, cache: dict | None = None, hello_budget=None) -> dict:
     """Full outside-in investigation of one address. Read-only."""
@@ -134,7 +145,7 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
         rd = checks.judge_robots(t, rr)["data"]
         if rd["state"] == "disallow":
             return f"That address is closed to checkers by its robots.txt ('{rd['rule']}'), so we stopped there."
-        if rd["state"] in ("error", "unreachable", "elsewhere"):
+        if rd["state"] in ("error", "unreachable", "elsewhere", "later"):
             return "Its robots.txt could not be read, so we must assume we are not allowed, and we stopped there."
         return ""
 
@@ -168,6 +179,8 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
             L[final] = checks.from_robots_failure(final, rr)
         elif state == "elsewhere":
             L[final] = checks.rules_unread(final)
+        elif state == "later":
+            L[final] = checks.rules_later(final)
         elif hello_budget is not None and not hello_budget(target.host):
             L[final] = checks.result(final, "skip", "Not contacted: this run's limit of requests to one host was reached.",
                                      [], "", {"code": "capped", "status": None, "hops": []})
@@ -201,7 +214,8 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
             L["tls"] = _implied("tls", "The certificate was accepted (the HTTPS request went through).") if need == 443 \
                 else _skip("tls", "Skipped: this address is plain http.")
     else:
-        routing, connect = await asyncio.gather(checks.check_routing(addresses), checks.check_connect(addresses, need=need))
+        routing, connect = await asyncio.gather(checks.check_routing(addresses),
+                                                checks.check_connect(addresses, ports=connect_ports(need), need=need))
         L["routing"], L["connect"] = routing, connect
         opened = [r["ip"] for r in connect.get("data", {}).get("results", []) if r["port"] == need and r["state"] == "open"]
         if connect["status"] == "fail":
@@ -224,7 +238,8 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
     else:
         providers = checks.providers_from(dns_data, L[final].get("data", {}).get("provider", ""))
         extra = [checks.check_provider_status(providers)]
-        run_regions = include_regions and not target.is_ip and not dns_dead
+        kept_out = not regions_allowed(L)
+        run_regions = include_regions and not target.is_ip and not dns_dead and not kept_out
         if run_regions:
             extra.append(checks.check_regions(target))
         done = await asyncio.gather(*extra, return_exceptions=True)
@@ -232,7 +247,8 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
         if run_regions:
             L["regions"] = done[1] if isinstance(done[1], dict) else checks.result("regions", "unknown", "Region check failed.", [])
         else:
-            why = "not requested" if not include_regions else "not useful when the name itself does not resolve" if dns_dead else "needs a host name"
+            why = "not requested" if not include_regions else "not useful when the name itself does not resolve" if dns_dead \
+                else "robots.txt did not let this checker in, so no other region was asked either" if kept_out else "needs a host name"
             L["regions"] = _skip("regions", f"Skipped ({why}).")
 
     return _write_up(target, L, mode, final, started)
@@ -285,6 +301,9 @@ def _write_up(target: Target, L: dict[str, dict], mode: str, final: str, started
             steps.insert(0, "The provider has a major open incident, so this may clear without any change on your side. Watch their status page.")
         elif provider_incident:
             warnings.append("Provider status: " + provider["headline"])
+    elif cause.get("group") == "not_checked":       # we chose not to contact it: say so, and say why
+        summary = f"{name} was not checked. {L[final]['headline']}"
+        who, steps = cause["owner"], list(cause["fix"]) or ["Ask again later."]
     else:
         summary = f"Couldn't reach a clear verdict for {name}."
         who, steps = "", ["Run the single checks one by one to see which one is unclear."]

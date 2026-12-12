@@ -82,7 +82,7 @@ Run it yourself:
 ```
 uv sync
 uv run python -m casefile.server        # http://127.0.0.1:8080
-uv run pytest                           # 198 offline tests
+uv run pytest                           # 271 offline tests
 uv run python -m evals.run              # the replayable evaluation (needs internet)
 ```
 
@@ -184,6 +184,34 @@ and public IP addresses only, ports 80 and 443 only, and every connection is pin
 that was checked first, so a DNS answer cannot steer it into a private network. Redirects are
 checked again at every hop.
 
+The hosted checker also limits what is checked, not only who asks:
+
+- A host gets one fresh check every ten minutes, whoever asks. In between, people get the stored
+  result, and it says how old it is. A redirect cannot carry a check to a host that had its check in
+  that time.
+- The whole service makes at most 2,000 fresh checks a day, and one caller at most 200 of them. Past
+  that it shows stored results only, and the page says so.
+- One check follows redirects to three other hosts at most. Each of them counts as checked and gets
+  its own log line.
+- It has an end date. After it, stored results only.
+- It checks https addresses only and never touches port 80. It stays out of the address ranges of the
+  cloud it runs in, and because that cloud publishes no IPv6 ranges, it does not use IPv6 at all.
+- The caller cannot shape what is sent and never gets the raw reply.
+- The other-regions test ("deep") asks an outside probe network to fetch the tool. It runs only
+  where robots.txt let Casefile itself in, and a hosted copy can switch it off (`CASEFILE_NO_DEEP`).
+- Every request names itself: `Casefile/0.1.0` and the address of a page that says what it is. Two
+  lines in robots.txt keep it out: `User-agent: Casefile` and `Disallow: /`.
+- Every fresh check writes one log line: the time, the caller's address and the address checked. The
+  page says so.
+
+The hosted copy at casefile.larkwright.com runs on Larkwright's own server. Its checks leave from one
+address, and other sites on that server share it. That is why the rules are this strict.
+
+These are settings (`CASEFILE_HOST_GAP`, `CASEFILE_DAY_CHECKS`, `CASEFILE_CALLER_DAY`, `CASEFILE_UNTIL`,
+`CASEFILE_HTTPS_ONLY`, `CASEFILE_DENY`, `CASEFILE_DENY_NETS`, `CASEFILE_NO_IPV6`, `CASEFILE_NO_DEEP`,
+`CASEFILE_ABOUT`, `CASEFILE_CONTACT`; the list is at the top of `casefile/server.py`). The first two are on by default. The counters live in memory, so a restart
+starts them again.
+
 Before the page went public, a second reviewer that had not seen my reasoning read all the code and
 attacked it. It confirmed the guard held, and it found real problems. Each one is fixed and has a
 test (`tests/test_hardening.py`, `tests/test_server.py`):
@@ -242,7 +270,36 @@ hello could go to a stranger, and `Location: mcp/` was called a dead redirect. R
 the way a browser reads them, relative to the address that sent them. I ran the 114 census results
 that involved a redirect again with the fix: none of them changed.
 
+A fifth pass attacked the limits on what is checked, listed at the top of this section. The main rule
+held: twenty callers at the same moment got one check between them. It found eight things. Seven are
+fixed and tested, and one is in the open list below:
+
+- With https-only set, the connection check still tried port 80. Not any more.
+- One IP address written eight ways counted as eight hosts. An address is now kept in one spelling.
+- A host that a redirect led to was contacted, but it was not logged and not counted, and one check
+  could be sent on to 27 hosts. Now each such host has its own log line and counts for the day, and a
+  check goes on to three other hosts at most.
+- 2,000 questions about names that do not exist could use up the day for everyone. One caller now
+  gets a share of the day.
+- The stay-out list had no IPv6 blocks, because Oracle publishes none. While such a list is set,
+  Casefile does not use IPv6.
+- The log line was written only when the server was started one way. It is set up when the code loads.
+- The page for server owners left out the connection and the certificate check that come before
+  robots.txt, and the probes of the other-regions test. It lists them now.
+
+One of the reviewer's own tests was stopped by this machine's safety check and was not retried. It
+would have sent made-up hostile header and contact values to the new page. My own tests cover those
+values, which is not the same as an independent check.
+
 Still open, on purpose:
+
+- The ten-minute rule can be turned against a host. Whoever asks about any address on a host takes
+  that host's turn. For ten minutes everyone else gets the stored result for their own address, or
+  is told to wait. A check that fails or runs out of time takes the turn too. I see no fix inside
+  the rule; the alternative is to let many callers aim the checker at one host.
+- A caller's share of the day is counted by address, so someone with ten addresses can still use up
+  the day. A check that ends early, at a name that does not exist, still counts.
+- A refusal tells the asker that the host was contacted in the last ten minutes.
 
 - The limits are per caller address. Behind a proxy that hides addresses every visitor is one caller,
   so the deployment has to say what its proxy sends (`CASEFILE_TRUST_PROXY`, `CASEFILE_CALLER_RUNNING`,
@@ -251,6 +308,10 @@ Still open, on purpose:
   not: about a thousand idle connections from one place still make it answer "busy" to everyone, and
   where the system allows a process only 1,024 open files they can use those up. Checks then stop and
   say so; they do not guess.
+- The ten-minute rule counts host names. Someone who owns many names can point them all at one
+  server's address, and each name is a new host to Casefile. That server then sees one connection
+  per name, which stops at the certificate check. The whole-server limits (60 checks a minute, 2,000
+  a day) are what bound it.
 - The page's styles are inline, so only its script is locked down by hash.
 - When an address answers a hello with a 301 or 302, the hello is sent again to the new address,
   after that address's robots.txt allows it. Casefile wants to know if the new place answers.

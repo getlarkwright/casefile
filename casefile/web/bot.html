@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Casefile: about the checker in your logs</title>
+<meta name="description" content="What the Casefile health check sends to a tool server, how often, and how to keep it out with robots.txt.">
+<style>
+:root { --paper: #EDF1F4; --sheet: #FFFFFF; --ink: #0F2238; --soft: #4B5D75; --rule: #C5CFDA; --answers: #1763BD;
+  --serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
+  --sans: Seravek, "Gill Sans Nova", Ubuntu, Calibri, "DejaVu Sans", "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.55 var(--sans); }
+a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:focus-visible { outline: 3px solid var(--answers); outline-offset: 2px; }
+.wrap { max-width: 720px; margin: 0 auto; padding: 0 22px 60px; }
+.name { font: 700 21px/1 var(--serif); letter-spacing: .01em; margin: 0; padding: 20px 0 0; }
+.name a { text-decoration: none; }
+h1 { font: 700 clamp(1.9rem, 5vw, 2.7rem)/1.08 var(--serif); letter-spacing: -.012em; margin: 42px 0 16px; }
+h2 { font: 700 22px/1.2 var(--serif); margin: 34px 0 8px; }
+p, ul { margin: 0 0 12px; max-width: 64ch; }
+ul { padding-left: 22px; }
+li { margin-bottom: 6px; }
+code, pre { font: 15px/1.5 var(--mono); }
+code { background: var(--sheet); border: 1px solid var(--rule); padding: 1px 5px; overflow-wrap: anywhere; }
+pre { background: var(--sheet); border: 1px solid var(--ink); padding: 14px 16px; margin: 0 0 12px; overflow-x: auto; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<p class="name"><a href="/">Casefile</a></p>
+
+<h1>You saw Casefile in your logs.</h1>
+<p>Casefile is a health check for public AI tool servers. Someone asked it why your tool does not answer. It reads, and it never changes anything.</p>
+
+<h2>What it sends</h2>
+<ul>
+  <li>First a connection and a certificate check on port 443, to see that the server is there. No request is sent yet.</li>
+  <li>One request for <code>/robots.txt</code>. It obeys what it finds there.</li>
+  <li>If robots.txt allows it, one MCP hello to the tool address: an <code>initialize</code> request with a fixed body. If the hello is refused it tries the older transport once, and if the server stays silent it tries once more.</li>
+  <li>Sometimes one request for the front page, to tell a missing tool from a broken server.</li>
+  {{deep}}
+  <li>No login, no keys, no tool calls. The person who asked cannot change what is sent, and does not get your raw reply.</li>
+</ul>
+<p>Every request names itself: <code>{{ua}}</code></p>
+
+<h2>How often</h2>
+<p>{{often}}</p>
+
+<h2>How to keep it out</h2>
+<p>Add this to your <code>robots.txt</code>:</p>
+<pre>User-agent: Casefile
+Disallow: /</pre>
+<p>Casefile reads robots.txt before every check. A rule for <code>User-agent: *</code> keeps it out too. It then says your server is up and closed to checks, and it sends nothing to your tool's address.</p>
+
+<h2>What is kept</h2>
+<p>The result of a check is kept for a day, so it can be shown again without another visit. Each check writes one log line: the time, the address of the person who asked, and the address that was checked.</p>
+
+<h2>Who runs it</h2>
+<p>Larkwright built Casefile during the Agent Stack 48 hackathon, December 2026. {{contact}}</p>
+</div>
+</body>
+</html>

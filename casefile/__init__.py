@@ -1,7 +1,21 @@
 """Casefile: outside-in outage triage tools for AI agents."""
 
+import os
+import re
+
 __version__ = "0.1.0"
-USER_AGENT = f"Casefile/{__version__}"
+
+
+def user_agent(about: str) -> str:
+    """Who is knocking. A hosted checker adds the page that says what it is and how to keep it out
+    (CASEFILE_ABOUT, a plain https address). Anything else in that setting is ignored."""
+    about = (about or "").strip()
+    if re.fullmatch(r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,98}[A-Za-z0-9])?(?:/[A-Za-z0-9._/-]{0,60})?", about):
+        return f"Casefile/{__version__} (+{about})"
+    return f"Casefile/{__version__}"
+
+
+USER_AGENT = user_agent(os.environ.get("CASEFILE_ABOUT", ""))
 
 
 def raise_open_file_limit(want: int = 65536) -> int:
