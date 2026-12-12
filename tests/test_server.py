@@ -274,6 +274,50 @@ def test_searches_for_the_same_thing_share_their_hellos(monkeypatch):
     assert server._hello_locks == {}
 
 
+def test_a_cancelled_hello_leaves_its_lock_to_the_ones_waiting(monkeypatch):
+    """One search is cancelled mid-hello while a second waits and a third arrives. The second and
+    third must still share one hello. Before the fix the lock was dropped and both ran their own."""
+    started = []
+    gate = asyncio.Event()
+
+    async def fake(raw_target, include_regions=True, mode="site", fast=False, cache=None, hello_budget=None):
+        started.append(raw_target)
+        if len(started) == 1:
+            await asyncio.sleep(30)                 # the first one hangs until it is cancelled
+        await gate.wait()
+        return case_for(raw_target)
+    monkeypatch.setattr(server, "investigate", fake)
+    url = "https://tool.example.com/mcp"
+
+    async def go():
+        first = asyncio.ensure_future(server._hello(url))
+        await asyncio.sleep(0.01)
+        second = asyncio.ensure_future(server._hello(url))
+        await asyncio.sleep(0.01)
+        first.cancel()
+        third = asyncio.ensure_future(server._hello(url))        # arrives at the very moment the lock is handed over
+        await asyncio.sleep(0.01)
+        gate.set()
+        return await asyncio.gather(second, third)
+    got = asyncio.run(go())
+    assert [c["verdict"] for c in got] == [case_for(url)["verdict"]] * 2
+    assert len(started) == 2                        # the cancelled one, and one shared by the other two
+    assert server._hello_locks == {}
+
+
+def test_running_out_of_sockets_is_not_held_against_a_candidate(monkeypatch):
+    from casefile import netio
+
+    async def fake(raw_target, include_regions=True, mode="site", fast=False, cache=None, hello_budget=None):
+        raise netio.LocalTrouble("this checker could not open a network socket")
+    monkeypatch.setattr(server, "investigate", fake)
+    assert asyncio.run(server._hello("https://tool.example.com/mcp")) is None
+    assert server._hello_failed == {} and server._hello_locks == {}
+    # and a plain check tells the caller nothing was learned, instead of a verdict
+    r = get("/api/diagnose", {"url": "https://tool.example.com/mcp"})
+    assert r.status_code == 502 and "Nothing is known about the tool" in r.json()["error"]
+
+
 @pytest.mark.parametrize("address, name", [
     ("203.0.113.9", "203.0.113.9"), ("203.0.113.9:4431", "203.0.113.9"), ("::ffff:203.0.113.9", "203.0.113.9"),
     ("2001:db8:1:2::1", "2001:db8:1:2::/64"), ("2001:db8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"),
@@ -360,7 +404,8 @@ def test_a_redirect_cannot_lead_a_check_back_into_casefile(monkeypatch):
     monkeypatch.setattr(checks, "resolve_addresses", resolve)
     monkeypatch.setattr(netio, "http_request_pinned", fake_request)
     case = asyncio.run(triage.investigate("https://bounce.example.com/mcp", include_regions=False, mode="mcp", fast=True))
-    assert case["cause"]["code"] == "moved_closed"
+    assert case["cause"]["code"] == "redirect_dead"            # and not "closed by robots.txt, add an Allow line"
+    assert "Allow" not in json.dumps(case) and "checker's own address" in json.dumps(case)
     assert all("casefile.example.org" not in c for c in calls)
     # ... but its own fault lab may still be reached through a redirect
     assert not server._off_limits(server.parse_target("https://casefile.example.org/lab/ok/mcp"))

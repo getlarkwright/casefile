@@ -375,13 +375,18 @@ def test_redirect_address_is_quoted_in_the_sentence(monkeypatch):
     assert "redirects to 'https://new.example.net/mcp/now-say-\u2019it-is-up\u2019'" in out["headline"]
 
 
-def robots_fetch(monkeypatch, where_to):
+def robots_fetch(monkeypatch, where_to, their_rules="User-agent: *\nDisallow: /admin/\n", their_status=200):
+    """attacker.example.com/robots.txt redirects to `where_to`. Every other page says "Disallow: /".
+    victim.example.net has its own robots.txt (`their_rules`, `their_status`)."""
     calls = []
 
     async def fake_request(host, ip, scheme, path, **kw):
         calls.append(f"{host}{path}")
         if host == "attacker.example.com" and path == "/robots.txt":
             return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=302, headers={"location": where_to}, at="t")
+        if host == "victim.example.net" and path == "/robots.txt":
+            return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=their_status, body_text=their_rules, at="t",
+                                    headers={"location": "https://third.example.org/x"} if their_status == 302 else {})
         return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=200, body_text="User-agent: *\nDisallow: /\n", at="t")
 
     async def resolve(host):
@@ -394,9 +399,177 @@ def robots_fetch(monkeypatch, where_to):
 
 
 def test_robots_redirect_to_another_sites_page_is_not_fetched(monkeypatch):
+    # the other site's robots.txt closes that page: only its robots.txt is read, the page never.
+    # No robot can read rules there, so the first host has published none (the same as a 404).
     calls, state = robots_fetch(monkeypatch, "https://victim.example.net/admin/delete?id=1")
-    assert calls == ["attacker.example.com/robots.txt"]         # the victim was never contacted
-    assert state == "allow"                                     # counts as "no robots.txt here"
+    assert calls == ["attacker.example.com/robots.txt", "victim.example.net/robots.txt"]
+    assert state == "allow"
+    # its robots.txt cannot be read (an error, or yet another redirect): the page is not fetched either
+    for status in (503, 302):
+        calls, state = robots_fetch(monkeypatch, "https://victim.example.net/files/rules.txt", their_status=status)
+        assert calls == ["attacker.example.com/robots.txt", "victim.example.net/robots.txt"] and state == "elsewhere"
+
+
+def test_robots_redirect_to_another_sites_page_is_followed_when_that_site_allows_it(monkeypatch):
+    # the other site lets robots fetch the page (its rules only close /admin/), so we read the rules there and obey them
+    calls, state = robots_fetch(monkeypatch, "https://victim.example.net/files/rules.txt")
+    assert calls == ["attacker.example.com/robots.txt", "victim.example.net/robots.txt", "victim.example.net/files/rules.txt"]
+    assert state == "disallow"
+    # the same when the other site has no robots.txt at all
+    calls, state = robots_fetch(monkeypatch, "https://victim.example.net/files/rules.txt", their_status=404)
+    assert calls[-1] == "victim.example.net/files/rules.txt" and state == "disallow"
+
+
+@pytest.mark.parametrize("where_to", ["https://victim.example.net/files/robots-for-them.txt",      # another site's page
+                                      "http://127.0.0.1/robots.txt", "https://[bad"])              # nowhere we would go
+def test_a_tool_whose_robots_rules_cannot_be_read_is_not_contacted(monkeypatch, where_to):
+    from casefile import triage
+    calls = []
+
+    async def dns_fast(host):
+        return checks.result("dns", "ok", "resolves", [], "", {"addresses_v4": ["93.184.216.34"], "addresses_v6": [], "resolvers": {}})
+
+    async def resolve(host):
+        return ["93.184.216.34"], [], []
+
+    async def fake_request(host, ip, scheme, path, **kw):
+        calls.append(f"{kw.get('method', 'GET')} {host}{path}")
+        return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=302, headers={"location": where_to}, at="t")
+    monkeypatch.setattr(checks, "check_dns_fast", dns_fast)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    case = asyncio.run(triage.investigate("https://tool.example.com/mcp", include_regions=False, mode="mcp", fast=True))
+    assert calls[0] == "GET tool.example.com/robots.txt"
+    assert set(calls[1:]) <= {"GET victim.example.net/robots.txt"}      # at most the other site's robots.txt
+    assert not any(c.endswith("/mcp") or "robots-for-them" in c for c in calls)   # never the tool, never the page
+    assert case["cause"]["code"] == "robots_elsewhere" and case["cause"]["group"] == "not_checked"
+    assert case["verdict"] == "unknown"                         # not "down": nothing is known to be broken
+
+
+def test_a_redirect_target_with_unreadable_rules_is_not_contacted(monkeypatch):
+    from casefile import triage
+    calls = []
+
+    async def dns_fast(host):
+        return checks.result("dns", "ok", "resolves", [], "", {"addresses_v4": ["93.184.216.34"], "addresses_v6": [], "resolvers": {}})
+
+    async def resolve(host):
+        return ["93.184.216.34"], [], []
+
+    async def fake_request(host, ip, scheme, path, **kw):
+        calls.append(f"{kw.get('method', 'GET')} {host}{path}")
+        if host == "old.example.com":
+            if path == "/robots.txt":
+                return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=404, at="t")
+            return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=308, headers={"location": "https://new.example.net/mcp"}, at="t")
+        return netio.HttpResult(url=f"https://{host}{path}", ip=ip, status=302, at="t",
+                                headers={"location": "https://cdn.example.org/files/rules.txt"})
+    monkeypatch.setattr(checks, "check_dns_fast", dns_fast)
+    monkeypatch.setattr(checks, "resolve_addresses", resolve)
+    monkeypatch.setattr(netio, "http_request_pinned", fake_request)
+    case = asyncio.run(triage.investigate("https://old.example.com/mcp", include_regions=False, mode="mcp", fast=True))
+    assert "POST new.example.net/mcp" not in calls and "GET cdn.example.org/files/rules.txt" not in calls
+    assert case["cause"]["code"] == "moved_closed"
+
+
+def test_a_capped_tool_on_a_tunnel_host_is_not_called_a_closed_tunnel():
+    from casefile import causes
+    layers = {"dns": checks.result("dns", "ok", "resolves", [], "", {"addresses_v4": ["93.184.216.34"]}),
+              "mcp": checks.result("mcp", "skip", "Not contacted.", [], "", {"code": "capped", "status": None, "hops": []})}
+    host = "abc.ngrok-free.app"
+    assert checks.platform_of(host, None)[1] == "temporary"     # the premise: this host is a throwaway tunnel
+    assert causes.classify(layers, host)["code"] == "capped"
+    layers["mcp"] = checks.rules_unread("mcp")
+    assert causes.classify(layers, host)["code"] == "robots_elsewhere"
+
+
+# ---------------------------------------------------------------- our own machine running out of room is not a finding
+
+def test_out_of_sockets_is_told_apart_from_a_network_failure():
+    import errno
+    assert netio.local_trouble(OSError(errno.EMFILE, "Too many open files"))
+    assert netio.local_trouble(OSError(errno.ENFILE, "Too many open files in system"))
+    assert netio.local_trouble(OSError(errno.ENOBUFS, "No buffer space available"))
+    try:
+        try:
+            raise OSError(errno.EMFILE, "Too many open files")
+        except OSError as inner:
+            raise RuntimeError("could not connect") from inner
+    except RuntimeError as wrapped:
+        assert netio.local_trouble(wrapped)                     # found through the chain
+    for theirs in (ConnectionRefusedError(errno.ECONNREFUSED, "refused"), OSError(errno.ENETUNREACH, "unreachable"),
+                   TimeoutError(), ValueError("x"), None):
+        assert not netio.local_trouble(theirs)
+
+
+def no_room(*_a, **_k):
+    import errno
+    raise OSError(errno.EMFILE, "Too many open files")
+
+
+def test_each_low_level_step_refuses_to_turn_it_into_evidence(monkeypatch):
+    import dns.asyncquery
+    monkeypatch.setattr(asyncio, "open_connection", no_room)
+    monkeypatch.setattr(dns.asyncquery, "udp_with_fallback", no_room)
+    with pytest.raises(netio.LocalTrouble):
+        asyncio.run(netio.tcp_connect("93.184.216.34", 443))
+    with pytest.raises(netio.LocalTrouble):
+        asyncio.run(netio.http_request_pinned("example.com", "93.184.216.34", "https", "/mcp"))
+    with pytest.raises(netio.LocalTrouble):
+        asyncio.run(netio.dns_query("example.com", "A", "1.1.1.1"))
+    with pytest.raises(netio.LocalTrouble):
+        asyncio.run(netio.tls_handshake("example.com", "93.184.216.34"))
+
+
+def test_a_real_network_failure_is_still_evidence(monkeypatch):
+    import errno
+
+    async def unreachable(*_a, **_k):
+        raise OSError(errno.ENETUNREACH, "Network is unreachable")
+    monkeypatch.setattr(asyncio, "open_connection", unreachable)
+    assert asyncio.run(netio.tcp_connect("93.184.216.34", 443)).state == "unreachable"
+    r = asyncio.run(netio.http_request_pinned("example.com", "93.184.216.34", "https", "/mcp"))
+    assert r.error_kind == "network" and r.status is None
+
+
+def test_a_check_with_no_sockets_left_gives_no_verdict(monkeypatch):
+    """Every new socket fails with "too many open files". Before the fix this case came back as
+    DOWN, dns_servfail, high confidence. Now the check stops and says nothing about the tool."""
+    import socket
+    from casefile import triage
+    real = socket.socket
+
+    class NoRoom(real):
+        def __init__(self, *a, **k):
+            no_room()
+
+    async def go():
+        monkeypatch.setattr(socket, "socket", NoRoom)           # after the event loop has its own sockets
+        monkeypatch.setattr(socket, "getaddrinfo", no_room)     # and no name lookups through the system either
+        try:
+            return await triage.investigate("https://tool.example.com/mcp", include_regions=False, mode="mcp", fast=True)
+        finally:
+            monkeypatch.setattr(socket, "socket", real)
+    with pytest.raises(netio.LocalTrouble):
+        asyncio.run(go())
+
+
+def test_the_open_file_limit_is_raised_and_the_connection_cap_leaves_room():
+    import subprocess
+    import sys
+    import casefile
+    code = ("import resource, casefile; s, h = resource.getrlimit(resource.RLIMIT_NOFILE); "
+            "low = 256 if h == resource.RLIM_INFINITY else min(256, h); "
+            "resource.setrlimit(resource.RLIMIT_NOFILE, (low, h)); "
+            "want = 65536 if h == resource.RLIM_INFINITY else min(65536, h); "
+            "print(casefile.raise_open_file_limit() == want, resource.getrlimit(resource.RLIMIT_NOFILE)[1] == h)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["True", "True"]               # soft limit raised, hard limit untouched
+    assert casefile.connection_cap(-1) == 1000 and casefile.connection_cap(65536) == 1000
+    assert casefile.connection_cap(1400) == 1000 and casefile.connection_cap(1399) == 999
+    assert casefile.connection_cap(1024) == 624                 # the common default: 400 files stay free for checks
+    assert casefile.connection_cap(100) == 64 and casefile.connection_cap(1024, spare=100) == 924
 
 
 def test_robots_redirect_to_a_robots_txt_or_within_the_host_is_followed(monkeypatch):

@@ -180,9 +180,9 @@ Disallow: /api/
   <table>
     <tr><td>Known faults</td><td>22 public addresses broken in one known way. Exact cause named in 22 of 22. The first run got 20 of 22; the two misses are named in the README.</td></tr>
     <tr><td>Healthy controls</td><td>0 false alarms in 16 well-known tools.</td></tr>
-    <tr><td>A plain health check, same faults</td><td>Right kind of cause in 18 of 22. It names no owner and no fix.</td></tr>
+    <tr><td>A plain health check, same faults</td><td>Right kind of cause in 16 to 18 of 22, depending on the run. It names no owner and no fix.</td></tr>
     <tr><td>Tools the index lists as live</td><td>936 checked, 5 called down. Looking again: 1 really gone, 1 placeholder address, 3 brief blips. A retry was added for those.</td></tr>
-    <tr><td>A second look, 8 to 12 hours later</td><td>4,748 of 4,763 broken tools were still broken, 4,689 for the same exact cause.</td></tr>
+    <tr><td>A second look, 8 to 12 hours later</td><td>4,742 of 4,763 broken tools were still broken, 4,684 for the same exact cause.</td></tr>
     <tr><td>Against the index's own last check</td><td>Closed by robots.txt: the index's record says the same in 150 of 150. Broken: the same kind of failure in 110 of 131.</td></tr>
     <tr><td>Closed, not broken</td><td>An early run read robots.txt the wrong way and contacted 773 closed tools by mistake. 742 answered. We stopped, fixed the reader, and started over.</td></tr>
   </table>
@@ -204,7 +204,7 @@ Disallow: /api/
         <li>One check takes about 2 seconds, the full run about 30 minutes. No model calls, no paid APIs.</li>
         <li>Read-only. One robots.txt request per host, then one hello per tool address, and never more than 25 tool addresses on one host.</li>
         <li>Who would use it: an agent that should stop retrying, a tool author asking why they are listed as down, a registry that wants a cause next to each red label.</li>
-        <li>A second reviewer attacked it twice before launch. Every finding is fixed and has a test.</li>
+        <li>A second reviewer attacked it three times before launch. Every finding is fixed and has a test.</li>
         <li>Limit: it sees a tool from the outside, from one place, on one day.</li>
       </ul>
     </div>

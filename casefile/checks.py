@@ -61,7 +61,7 @@ def advisory(layer: str):
         async def inner(*args, **kwargs):
             try:
                 return await fn(*args, **kwargs)
-            except TargetError:
+            except (TargetError, netio.LocalTrouble):
                 raise
             except Exception as exc:
                 return result(layer, "unknown", f"This check could not be completed ({type(exc).__name__}).", [])
@@ -1038,6 +1038,9 @@ async def check_mcp(target: Target, ip: str | None = None, *, deep: bool = True,
             except TargetError as exc:
                 code, sentence = "redirect_dead", f"It redirects to an address we will not follow ({exc})."
                 break
+            if OFF_LIMITS(nxt):
+                code, sentence = "redirect_dead", "It redirects to this checker's own address, which we do not follow."
+                break
             closed = await gate(nxt) if gate is not None else ""
             if closed:
                 code, moved_to = "moved_closed", netio.clean(nxt.url, 300)
@@ -1123,22 +1126,52 @@ async def _fetch_robots_once(target: Target, ip: str | None) -> "netio.HttpResul
         if r.status in (301, 302, 303, 307, 308) and loc:
             if loc.startswith("/"):
                 loc = f"{cur.scheme}://{cur.host}{loc}"
+            # RFC 9309 says to follow redirects, also to other hosts. Another robots.txt, or a page on the
+            # same host, is followed as it is. A page on some OTHER site is fetched only if that site's own
+            # robots.txt lets a robot fetch it:
+            #   it does          -> we read the rules there and obey them
+            #   it closes it     -> "barred": no robot can read rules there, so this host has published none
+            #   we cannot tell   -> "unread": rules we cannot read mean we stay out (they may say "Disallow: /")
             try:
                 nxt = parse_target(loc)
             except TargetError:
-                break
-            # Follow only to another robots.txt, or to a page on the same host. A redirect to some other
-            # site's page is not followed: that site never said a checker may fetch it. It then counts as
-            # "no robots.txt here", which is what the page behind it would have told us anyway.
-            if nxt.host != cur.host and nxt.path.split("?", 1)[0] != "/robots.txt":
+                r.unfollowed, r.unfollowed_why = netio.clean(loc, 200), "unread"
                 break
             if OFF_LIMITS(nxt):
+                r.unfollowed, r.unfollowed_why = netio.clean(nxt.url, 200), "unread"
                 break
+            if nxt.host != cur.host and nxt.path.split("?", 1)[0] != "/robots.txt":
+                may = await _may_fetch(nxt)
+                if may != "yes":
+                    r.unfollowed, r.unfollowed_why = netio.clean(nxt.url, 200), "barred" if may == "no" else "unread"
+                    break
             addr = addr if nxt.host == cur.host and nxt.scheme == cur.scheme else None
             cur, path = nxt, nxt.path
             continue
         break
     return r
+
+
+async def _may_fetch(page: Target) -> str:
+    """Does the site this page is on let a robot fetch it? "yes", "no", or "unknown".
+
+    One request for that site's robots.txt, no redirects followed. No robots.txt there (a 4xx) means
+    yes. An error, a redirect or no reply means we cannot tell.
+    """
+    if page.is_ip:
+        addr = page.host
+    else:
+        v4, v6, _bad = await resolve_addresses(page.host)
+        ips = v4 + (v6 if netio.family_available(6) else [])
+        if not ips:
+            return "unknown"
+        addr = ips[0]
+    r = await netio.http_request_pinned(page.host, addr, page.scheme, "/robots.txt")
+    if r.status is None or r.status >= 500 or 300 <= r.status < 400:
+        return "unknown"
+    if r.status != 200:
+        return "yes"
+    return "yes" if robots.check(r.body_text or "", ROBOT_TOKEN, page.path).allowed else "no"
 
 
 def judge_robots(target: Target, r: "netio.HttpResult | None") -> dict:
@@ -1153,6 +1186,19 @@ def judge_robots(target: Target, r: "netio.HttpResult | None") -> dict:
         err = r.error if r is not None else "no address"
         return result("robots", "unknown", f"Couldn't read robots.txt ({err}).",
                       [ev(src, f"FAILED: {err}", r.at if r is not None else None)], "", {"state": "unreachable"})
+    if r.unfollowed and r.unfollowed_why == "barred":
+        return result("robots", "ok",
+                      "robots.txt redirects to a page that robots are not allowed to fetch, so this host has "
+                      "published no rules a robot can read. Checking is allowed.",
+                      [ev(src, f"HTTP {r.status}, redirect to {quoted(r.unfollowed, 200)} "
+                               "(not fetched: that site's own robots.txt closes the page)", r.at)],
+                      "", {"state": "allow", "status": r.status, "wk_allowed": True})
+    if r.unfollowed:
+        return result("robots", "unknown",
+                      "robots.txt redirects to a page that a checker may not fetch. "
+                      "The rules cannot be read, so we stay out.",
+                      [ev(src, f"HTTP {r.status}, redirect to {quoted(r.unfollowed, 200)} (not followed)", r.at)],
+                      "the tool's owner (robots.txt)", {"state": "elsewhere", "status": r.status})
     if r.status >= 500:
         return result("robots", "unknown", f"robots.txt could not be read: the server answers HTTP {r.status}.",
                       [ev(src, f"HTTP {r.status}", r.at)], "", {"state": "error", "status": r.status})
@@ -1178,6 +1224,12 @@ def kept_out(final: str) -> dict:
                   "Not contacted: the server is up, but its robots.txt asks automated checkers to stay out.",
                   [], "the tool's owner (robots.txt), or the registry that reads it",
                   {"code": "robots_closed", "status": None, "hops": []})
+
+
+def rules_unread(final: str) -> dict:
+    return result(final, "skip",
+                  "Not contacted: its robots.txt redirects to a page a checker may not fetch, so the rules cannot be read and we stay out.",
+                  [], "the tool's owner (robots.txt)", {"code": "robots_elsewhere", "status": None, "hops": []})
 
 
 def from_robots_failure(final: str, rr: "netio.HttpResult | None") -> dict:

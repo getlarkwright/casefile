@@ -81,7 +81,7 @@ Run it yourself:
 ```
 uv sync
 uv run python -m casefile.server        # http://127.0.0.1:8080
-uv run pytest                           # 167 offline tests
+uv run pytest                           # 180 offline tests
 uv run python -m evals.run              # the replayable evaluation (needs internet)
 ```
 
@@ -114,9 +114,9 @@ Everything here can be re-run. The misses are named.
 | **Known faults.** 22 public addresses broken in one known way (expired certificate, broken DNSSEC, unregistered domain, deleted app on six platforms, closed tunnels, and so on). The answer is written down in `evals/answer_key.json` before Casefile runs. | Exact cause named in **22 of 22**. On the first run it was 20 of 22: it missed the GitHub Pages and Netlify "no site here" pages. I added those two. A later replay got 21: the expired-certificate test host was slow, a follow-up probe timed out, and Casefile said "handshake fails" where it should have said "expired". Now the error the request itself hit wins over a probe that only timed out. |
 | **Fault lab.** 20 more faults planted in Casefile's own server (`/lab/...`): hangs, crashes, a paywall, a moved tool, a tool closed by robots.txt. | 16 of them are checked offline in the unit tests. All 20 join the live replay with `python -m evals.run --lab <address>`. |
 | **Healthy controls.** 16 well-known tools that work (GitHub, Notion, Stripe, Hugging Face and others). | **0 false alarms.** |
-| **Baseline: a plain health check** on the same 22 faults (one request, 2xx means up). | Right about up or down in 21, right kind of cause in 18, and it names no owner and no fix. It called a broken-DNSSEC domain healthy. |
+| **Baseline: a plain health check** on the same 22 faults (one request, 2xx means up). | Right about up or down in 21, right kind of cause in 16 to 18 depending on the run (it is one live request, so it wobbles), and it names no owner and no fix. It called a broken-DNSSEC domain healthy. |
 | **Control from the index.** 936 tools Wellknown lists as live. | Casefile called 5 down (0.5%). Looking again: 1 really is gone, 1 lists a placeholder as its address, 3 were brief blips. I added one retry because of those 3. |
-| **Second look.** Every one of the 4,763 broken tools, checked again 8 to 12 hours later, so that one bad minute is not counted as a failure. | **4,748 of 4,763** still broken, 4,689 for the same exact cause. 7 answered, 7 had closed themselves to checks, 1 could not be checked. |
+| **Second look.** Every one of the 4,763 broken tools, checked again 8 to 12 hours later, so that one bad minute is not counted as a failure. | **4,742 of 4,763** still broken, 4,684 for the same exact cause. 7 answered, 7 had closed themselves to checks, 7 could not be checked. |
 | **Against the index's own records**, on random samples. | Closed by robots.txt: Wellknown's own last check says the same in **150 of 150**. Broken: the same kind of failure in 110 of 131, seen days apart. |
 
 One command replays the first four rows: `uv run python -m evals.run`.
@@ -166,7 +166,7 @@ tool is listed as unavailable; a registry that wants a cause and an owner next t
   first reading that host's robots.txt. The review below caught it. It is fixed, and I did not re-run
   those 64, so their results stand as first recorded.
 - The totals are one run (Dec 11, 2026, 7:30 PM to midnight Eastern), all from one network. Every
-  broken tool was looked at a second time 8 to 12 hours later, from the same place. Tools come back
+  broken tool was looked at a second time 8 to 12 and a half hours later, from the same place. Tools come back
   and tools die.
 - A name is called missing only on the word of three public resolvers (Cloudflare, Google, Quad9).
   They gave the same answer for 1,112 of the 1,113 DNS failures. No verdict rests on a domain's own
@@ -217,12 +217,31 @@ nine smaller gaps, and those are fixed and tested too:
   unpinned build tool. The cap is higher, the lab's slow answers are capped, and the code is copied
   into the container instead of built.
 
+A third pass checked those nine fixes. All nine held (one of them, idle connections, only partly:
+see below), and it found four more things, fixed and tested the same way:
+
+- If the server ran out of open files, a check could not open a socket and reported the tool as down
+  with a DNS failure. That is my machine's trouble, not the tool's. Now such a check stops and says
+  nothing was learned, the server asks for more open files at start, and it holds fewer connections
+  than it has files.
+- After the second round, a robots.txt that redirected to a page on another site counted as "no
+  robots.txt", so the tool was contacted even if the real rules sat behind that redirect. Now the
+  page is read when the other site's own robots.txt lets a robot fetch it, and its rules are obeyed.
+  If the other site closes that page to robots, nobody can read rules there, so it counts as no
+  robots.txt. If Casefile cannot tell, it stays out and says "not checked". 46 checks in the second
+  look were made under the old reading. I ran those 46 again: 40 came out the same, 6 are now "not
+  checked".
+- A cancelled search could let two others send the same hello. They share it now.
+- A redirect into Casefile's own address was reported as "closed by robots.txt". It now says what it
+  is: a redirect that goes nowhere.
+
 Still open, on purpose:
 
 - The limits are per caller address. Behind a proxy that hides addresses every visitor is one caller,
   so the deployment has to say what its proxy sends (`CASEFILE_TRUST_PROXY`, `CASEFILE_CALLER_RUNNING`,
   `CASEFILE_CALLER_CHECKS`). Many addresses together can still fill the queue; the page then says "busy".
-- The server should sit behind a proxy that closes idle connections. On its own it does not.
+- The server should sit behind a proxy that closes idle connections. On its own it does not: about a
+  thousand idle connections from one place still make it answer "busy" to everyone.
 - The page's styles are inline, so only its script is locked down by hash.
 - When an address answers a hello with a 301 or 302, the hello is sent again to the new address,
   after that address's robots.txt allows it. Casefile wants to know if the new place answers.

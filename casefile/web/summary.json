@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-12T12:45:26Z",
+ "generated_at": "2026-12-12T13:04:56Z",
  "checked_from": "2026-12-12T00:30:29Z",
  "checked_to": "2026-12-12T04:52:45Z",
  "index": {
@@ -931,7 +931,7 @@
  },
  "findings": {
   "eval": {
-   "ran_at": "2026-12-12T12:23:52Z",
+   "ran_at": "2026-12-12T13:02:41Z",
    "lab": null,
    "faults": {
     "total": 22,
@@ -948,7 +948,7 @@
    "baseline": {
     "total": 22,
     "up_or_down_right": 21,
-    "cause_family_right": 18,
+    "cause_family_right": 17,
     "casefile_cause_right_on_same": 22
    }
   },
@@ -967,16 +967,16 @@
   "second_look": {
    "first_run_broken": 4763,
    "looked": 4763,
-   "still_broken": 4748,
-   "same_group": 4697,
-   "same_code": 4689,
+   "still_broken": 4742,
+   "same_group": 4692,
+   "same_code": 4684,
    "now_answers": 7,
    "now_closed": 7,
-   "now_not_checked": 1,
+   "now_not_checked": 7,
    "hours_between": {
     "shortest": 7.7,
     "middle": 11.7,
-    "longest": 12.2
+    "longest": 12.5
    }
   },
   "second_look_early": {
@@ -1016,7 +1016,7 @@
    ],
    [
     "A plain health check, same faults",
-    "Right about up or down in 21 of 22, right kind of cause in 18. It names no owner and no fix."
+    "Right about up or down in 21 of 22, right kind of cause in 16 to 18 depending on the run. It names no owner and no fix."
    ],
    [
     "Tools the index lists as live",
@@ -1024,7 +1024,7 @@
    ],
    [
     "A second look, 8 to 12 hours later",
-    "4,748 of 4,763 broken tools were still broken, 4,689 of them for the same exact cause. 7 answered and 7 had closed themselves to checks."
+    "4,742 of 4,763 broken tools were still broken, 4,684 of them for the same exact cause. 7 answered, 7 had closed themselves to checks and 7 could not be checked."
    ],
    [
     "Against the index's own last check",

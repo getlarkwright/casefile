@@ -134,7 +134,7 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
         rd = checks.judge_robots(t, rr)["data"]
         if rd["state"] == "disallow":
             return f"That address is closed to checkers by its robots.txt ('{rd['rule']}'), so we stopped there."
-        if rd["state"] in ("error", "unreachable"):
+        if rd["state"] in ("error", "unreachable", "elsewhere"):
             return "Its robots.txt could not be read, so we must assume we are not allowed, and we stopped there."
         return ""
 
@@ -166,6 +166,8 @@ async def _investigate(raw_target: str, include_regions: bool, mode: str, fast: 
             L[final] = checks.kept_out(final)
         elif state in ("error", "unreachable"):
             L[final] = checks.from_robots_failure(final, rr)
+        elif state == "elsewhere":
+            L[final] = checks.rules_unread(final)
         elif hello_budget is not None and not hello_budget(target.host):
             L[final] = checks.result(final, "skip", "Not contacted: this run's limit of requests to one host was reached.",
                                      [], "", {"code": "capped", "status": None, "hops": []})

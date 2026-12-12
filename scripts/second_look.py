@@ -115,13 +115,43 @@ def sample(n: int) -> int:
     return len(picked)
 
 
+def compare(path: str) -> dict:
+    """Results of the same checks run from another network, set beside the first run."""
+    before = first_broken()
+    there = {r["endpoint"]: r for r in read(Path(path))}
+    assert len(there) == len(read(Path(path))), "an address appears twice in the other network's results"
+    C = collections.Counter
+    total, by_group = C(), collections.defaultdict(C)
+    for ep, b in there.items():
+        a = before.get(ep)
+        if a is None:
+            total["not_in_first_run"] += 1
+            continue
+        g, now = a["group"], bucket(b)
+        for c in (total, by_group[g]):
+            c["looked"] += 1
+            if now == "broken":
+                c["still_broken"] += 1
+                c["same_group"] += b.get("group") == a.get("group")
+                c["same_code"] += b.get("code") == a.get("code")
+            else:
+                c["now_" + now] += 1
+    out = {**dict(total), "by_first_group": {g: dict(c) for g, c in sorted(by_group.items(), key=lambda kv: -kv[1]["looked"])}}
+    (D / "vantage_compare.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Second look at every tool the first run called broken.")
     ap.add_argument("--summary", action="store_true", help="only rebuild the summary from the finished run")
     ap.add_argument("--sample", type=int, default=0, help="also write a sample of this size for a run from another network")
+    ap.add_argument("--compare", default="", help="results file from a run on another network: set it beside the first run")
     a = ap.parse_args()
     if a.sample:
         sample(a.sample)
+        return
+    if a.compare:
+        print(json.dumps(compare(a.compare), indent=1))
         return
     if not a.summary:
         before = first_broken()

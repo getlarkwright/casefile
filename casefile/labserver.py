@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse
 from starlette.routing import Mount, Route
 
-from casefile import lab
+from casefile import connection_cap, lab, raise_open_file_limit
 
 ROBOTS_TXT = lab.ROBOTS_TXT          # the same rules the full server publishes
 
@@ -95,9 +95,10 @@ app = Starlette(routes=[
 def main() -> None:
     import uvicorn
 
+    cap = connection_cap(raise_open_file_limit(), spare=100)    # the lab opens no sockets of its own
     uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8080")),
                 log_level="info", proxy_headers=False, server_header=False,
-                limit_concurrency=1000, timeout_keep_alive=5)
+                limit_concurrency=cap, timeout_keep_alive=5)
 
 
 if __name__ == "__main__":

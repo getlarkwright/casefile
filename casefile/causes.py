@@ -139,6 +139,9 @@ CAUSES: dict[str, tuple[str, str, str, list[str]]] = {
         "The tool's publisher (and the registry that accepted the listing).",
         ["The listing holds a placeholder or a malformed address. Publish the real one or remove the listing."]),
     "capped": ("not_checked", "Not checked: this run's limit of requests to one host was reached", "", []),
+    "robots_elsewhere": ("not_checked", "Not checked: its robots.txt redirects to a page a checker may not fetch, so its rules cannot be read",
+        "The tool's owner (robots.txt).",
+        ["Serve robots.txt on the tool's own host, or redirect it to an address that ends in /robots.txt."]),
     "unclear": ("unclear", "Could not tell", "", ["Run the single checks one by one to see which one is unclear."]),
 }
 
@@ -218,7 +221,7 @@ def classify(layers: dict[str, dict], host: str) -> dict:
 
     # A dead throwaway tunnel is the same story whichever layer noticed it first.
     group = CAUSES[code][0]
-    if kind == "temporary" and group not in ("alive", "moved", "blocked", "kept_out"):
+    if kind == "temporary" and group not in ("alive", "moved", "blocked", "kept_out", "not_checked"):
         code = "tunnel_closed"
     group, label, owner, fix = CAUSES[code]
 

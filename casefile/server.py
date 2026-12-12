@@ -48,7 +48,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 
-from . import __version__, checks, lab, netio, robots, wellknown
+from . import __version__, checks, connection_cap, lab, netio, raise_open_file_limit, robots, wellknown
 from .guard import RateLimiter, Target, TargetError, parse_target
 from .triage import investigate
 
@@ -77,7 +77,7 @@ _check_limit = RateLimiter(per_key=PER_CALLER_CHECKS, global_limit=60)   # check
 _chatter_limit = RateLimiter(per_key=90, global_limit=1500)   # every request to /mcp, the cheap ones included
 _running = asyncio.Semaphore(MAX_RUNNING)
 _verifying = asyncio.Semaphore(3)                             # hellos to replacement candidates, whole server
-_hello_locks: dict[str, asyncio.Lock] = {}                    # one hello per candidate, however many searches want it
+_hello_locks: dict[str, list] = {}                            # [lock, users]: one hello per candidate, however many searches want it
 _hello_failed: dict[str, float] = {}                          # candidates that could not be checked, for a minute
 _inflight: dict[str, int] = {}
 _cases: dict[str, tuple[float, dict]] = {}
@@ -240,9 +240,10 @@ async def diagnose_listing(ref: str) -> dict:
 async def _hello(url: str) -> dict | None:
     """One fast check of one candidate. Searches that want the same candidate at the same moment share it."""
     key = f"{url}|fast"
-    lock = _hello_locks.setdefault(key, asyncio.Lock())
+    entry = _hello_locks.setdefault(key, [asyncio.Lock(), 0])
+    entry[1] += 1                                   # counted, so the lock outlives a holder that is cancelled
     try:
-        async with lock:
+        async with entry[0]:
             case = _recall(key)
             if case is not None:
                 return case
@@ -252,6 +253,8 @@ async def _hello(url: str) -> dict | None:
                 async with _verifying:
                     case = await asyncio.wait_for(
                         investigate(url, include_regions=False, mode="mcp", fast=True), VERIFY_BUDGET)
+            except netio.LocalTrouble:              # our own machine ran out of sockets: not the candidate's fault
+                return None
             except Exception:                       # a timeout, or a reply that breaks a parser
                 if len(_hello_failed) > 400:
                     _hello_failed.clear()
@@ -260,7 +263,8 @@ async def _hello(url: str) -> dict | None:
             _remember(key, case)
             return case
     finally:
-        if not lock.locked():
+        entry[1] -= 1
+        if entry[1] <= 0 and _hello_locks.get(key) is entry:
             _hello_locks.pop(key, None)
 
 
@@ -605,9 +609,12 @@ app = build_app()
 def main() -> None:
     import uvicorn
 
+    room = raise_open_file_limit()                  # idle connections must never use up the sockets the checks need
+    cap = connection_cap(room)
+    log.warning("open files allowed: %d; connections held at once: at most %d", room, cap)
     uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8080")),
                 log_level="info", proxy_headers=False, server_header=False,
-                limit_concurrency=1000, timeout_keep_alive=5)
+                limit_concurrency=cap, timeout_keep_alive=5)
 
 
 if __name__ == "__main__":

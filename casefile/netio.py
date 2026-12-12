@@ -8,6 +8,7 @@ target always go to an IP address we resolved and checked ourselves
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import re
 import socket
@@ -26,6 +27,34 @@ import httpx
 
 from . import USER_AGENT
 from .guard import TargetError, require_public
+
+class LocalTrouble(RuntimeError):
+    """This machine could not open a socket (out of open files, buffers or memory).
+
+    That says nothing about the address being checked, so it is never turned into a finding:
+    the whole check stops and the caller is told nothing was learned.
+    """
+
+
+_LOCAL = frozenset((errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM))
+
+
+def local_trouble(exc: BaseException | None) -> bool:
+    """True when the error, or the one it was raised from, is this machine running out of room."""
+    for _ in range(6):
+        if exc is None:
+            return False
+        if isinstance(exc, OSError) and exc.errno in _LOCAL:
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _not_ours(exc: BaseException) -> None:
+    """Call first in every handler that turns a network error into a finding."""
+    if local_trouble(exc):
+        raise LocalTrouble("this checker could not open a network socket") from exc
+
 
 DNS_TIMEOUT = 3.0
 CONNECT_TIMEOUT = 4.0
@@ -76,6 +105,7 @@ async def dns_query(name: str, rdtype: str, server: str, *, recursion: bool = Tr
     except (asyncio.TimeoutError, dns.exception.Timeout):
         out.rcode, out.error = "TIMEOUT", "no answer"
     except Exception as exc:  # network unreachable, malformed reply...
+        _not_ours(exc)
         out.rcode, out.error = "ERROR", type(exc).__name__
     else:
         out.rcode = dns.rcode.to_text(resp.rcode())
@@ -114,6 +144,7 @@ async def tcp_connect(ip: str, port: int) -> ConnectResult:
     except ConnectionRefusedError:
         return ConnectResult(ip, port, "refused", int((time.monotonic() - started) * 1000), "connection refused", at)
     except OSError as exc:
+        _not_ours(exc)
         state = "unreachable" if exc.errno in (101, 113, 65, 51) else "error"
         return ConnectResult(ip, port, state, int((time.monotonic() - started) * 1000), exc.strerror or type(exc).__name__, at)
     ms = int((time.monotonic() - started) * 1000)
@@ -190,6 +221,7 @@ async def tls_handshake(host: str, ip: str, port: int = 443) -> TlsResult:
     except ConnectionRefusedError:
         res.error, res.error_kind = "connection refused", "refused"
     except OSError as exc:
+        _not_ours(exc)
         res.error, res.error_kind = exc.strerror or type(exc).__name__, "network"
     else:
         sslobj = writer.get_extra_info("ssl_object")
@@ -230,6 +262,8 @@ class HttpResult:
     ttfb_ms: int | None = None
     total_ms: int | None = None
     at: str = ""
+    unfollowed: str = ""        # a redirect we were sent but did not follow (robots.txt only)
+    unfollowed_why: str = ""    # "barred": that site's robots.txt closes the page to robots. "unread": we could not tell.
 
 
 # Bounded on purpose: these run on bytes a stranger's server chose, on the one event loop.
@@ -396,6 +430,7 @@ async def http_request_pinned(host: str, ip: str, scheme: str, path: str, *, met
     except asyncio.IncompleteReadError:
         res.error_kind, res.error = "closed", "server closed the connection before sending a full response"
     except (OSError, ValueError, UnicodeError) as exc:
+        _not_ours(exc)
         res.error_kind, res.error = "network", clean(exc, 200) or type(exc).__name__
     res.total_ms = int((time.monotonic() - started) * 1000)
     return res
