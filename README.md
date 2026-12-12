@@ -34,7 +34,7 @@ unavailable. The result surprised me.
 
 Live page, no login: https://casefile.larkwright.com
 
-Video: _link added at submission_
+Video, 2 minutes: https://youtu.be/dFCoQozotvA
 
 ## How it uses the partner tech
 
